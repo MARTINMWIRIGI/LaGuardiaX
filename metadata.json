@@ -1,0 +1,6 @@
+{
+  "name": "GuardianX Family",
+  "description": "Family safety companion PWA with Google Sign-In, live circle check-ins, safe zones, and Emergency SOS alert simulation.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

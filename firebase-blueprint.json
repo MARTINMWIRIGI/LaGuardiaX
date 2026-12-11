@@ -1,0 +1,114 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user account and explicit location-sharing consent state (PII isolated to owner).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the user." },
+        "displayName": { "type": "string", "description": "Display name from Google profile." },
+        "email": { "type": "string", "description": "Private email address (PII, owner-only read)." },
+        "photoUrl": { "type": "string", "description": "Optional Google profile photo URL." },
+        "familyId": { "type": "string", "description": "Active family group ID if joined or created." },
+        "locationSharingConsent": { "type": "boolean", "description": "Explicit user consent for family safety location-sharing terms." },
+        "consentAcceptedAt": { "type": "string", "format": "date-time", "description": "Server timestamp when location-sharing terms were accepted." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "displayName", "email", "locationSharingConsent", "createdAt", "updatedAt"]
+    },
+    "FamilyGroup": {
+      "title": "FamilyGroup",
+      "description": "Family safety circle with owner, invite code, and bounded member UID list.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "description": "UID of the family group creator." },
+        "familyName": { "type": "string", "description": "Human-friendly family group name." },
+        "inviteCode": { "type": "string", "description": "Active alphanumeric invitation code." },
+        "memberUids": { "type": "array", "description": "Bounded list (max 12) of authorized member UIDs." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+      },
+      "required": ["ownerId", "familyName", "inviteCode", "memberUids", "createdAt", "updatedAt"]
+    },
+    "FamilyInvite": {
+      "title": "FamilyInvite",
+      "description": "Direct-lookup invitation record keyed by secret inviteCode (list disabled).",
+      "type": "object",
+      "properties": {
+        "familyId": { "type": "string", "description": "Target family group document ID." },
+        "familyName": { "type": "string", "description": "Display name of the family group." },
+        "ownerId": { "type": "string", "description": "UID of the family group owner." },
+        "active": { "type": "boolean", "description": "Whether the invite code is currently valid." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+      },
+      "required": ["familyId", "familyName", "ownerId", "active", "createdAt", "updatedAt"]
+    },
+    "FamilyMember": {
+      "title": "FamilyMember",
+      "description": "Authorized family member record with explicit location-sharing consent.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "UID of the family member." },
+        "familyId": { "type": "string", "description": "Parent family group ID." },
+        "displayName": { "type": "string", "description": "Non-PII display name shared with family members." },
+        "roleLabel": { "type": "string", "enum": ["OWNER", "MEMBER"], "description": "Member role within the family group." },
+        "locationSharingConsent": { "type": "boolean", "description": "Explicit acceptance of location-sharing terms." },
+        "consentAcceptedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
+        "inviteCode": { "type": "string", "description": "Invitation code used to join or create the group." },
+        "memberUids": { "type": "array", "description": "Denormalized authorized family member UIDs for rule evaluation." },
+        "joinedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "familyId", "displayName", "roleLabel", "locationSharingConsent", "consentAcceptedAt", "inviteCode", "memberUids", "joinedAt", "updatedAt"]
+    },
+    "FamilyDevice": {
+      "title": "FamilyDevice",
+      "description": "Registered physical device metadata, telemetry snapshot, monitoring consent, and Phase 2 FCM readiness.",
+      "type": "object",
+      "properties": {
+        "deviceUniqueId": { "type": "string", "description": "Unique persistent device identifier." },
+        "deviceName": { "type": "string", "description": "User-facing device model/name." },
+        "ownerUid": { "type": "string", "description": "UID of the device owner." },
+        "ownerName": { "type": "string", "description": "Display name of the device owner." },
+        "familyId": { "type": "string", "description": "Parent family group ID." },
+        "memberUids": { "type": "array", "description": "Denormalized authorized family member UIDs." },
+        "monitoringEnabled": { "type": "boolean", "description": "Whether device safety monitoring is currently active." },
+        "monitoringConsentStatus": { "type": "string", "enum": ["CONSENTED", "PAUSED", "REVOKED"], "description": "Device monitoring consent status." },
+        "locationPermissionGranted": { "type": "boolean", "description": "Current Android location permission status." },
+        "gpsEnabled": { "type": "boolean", "description": "Current device GPS provider status." },
+        "batteryPercent": { "type": "integer", "description": "Live device battery level (0-100)." },
+        "charging": { "type": "boolean", "description": "Whether device is currently charging." },
+        "networkConnected": { "type": "boolean", "description": "Whether device has active internet connectivity." },
+        "networkType": { "type": "string", "enum": ["WIFI", "CELLULAR", "ETHERNET", "NONE"], "description": "Active network transport type." },
+        "fcmArchitectureStatus": { "type": "string", "enum": ["READY_FOR_PHASE_2", "PENDING_TOKEN"], "description": "FCM remote command pipeline readiness status." },
+        "registeredAt": { "type": "string", "format": "date-time", "description": "Server timestamp when device was registered." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of latest telemetry update." }
+      },
+      "required": ["deviceUniqueId", "deviceName", "ownerUid", "ownerName", "familyId", "memberUids", "monitoringEnabled", "monitoringConsentStatus", "locationPermissionGranted", "gpsEnabled", "batteryPercent", "charging", "networkConnected", "networkType", "fcmArchitectureStatus", "registeredAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-isolated user profile and location-sharing consent document."
+    },
+    "/families/{familyId}": {
+      "schema": { "$ref": "#/entities/FamilyGroup" },
+      "description": "Family safety group restricted to authorized memberUids."
+    },
+    "/familyInvites/{inviteCode}": {
+      "schema": { "$ref": "#/entities/FamilyInvite" },
+      "description": "Direct-lookup invitation code mapping (list disabled)."
+    },
+    "/families/{familyId}/members/{memberUid}": {
+      "schema": { "$ref": "#/entities/FamilyMember" },
+      "description": "Family members and explicit consent records visible to group members."
+    },
+    "/families/{familyId}/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/FamilyDevice" },
+      "description": "Registered family devices and live status telemetry visible to group members."
+    }
+  }
+}

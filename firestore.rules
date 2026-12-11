@@ -1,0 +1,290 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidInviteCode(code) {
+      return code is string && code.size() >= 6 && code.size() <= 10 && code.matches('^[A-Z0-9]+$');
+    }
+
+    function isValidMemberList(list) {
+      return list is list &&
+             list.size() >= 1 &&
+             list.size() <= 12 &&
+             list[0] is string;
+    }
+
+    function isValidUserProfile(data) {
+      return isValidId(data.userId) &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+             data.email is string && data.email.size() <= 120 &&
+             (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 500)) &&
+             (!('familyId' in data) || isValidId(data.familyId)) &&
+             data.locationSharingConsent is bool &&
+             (!('consentAcceptedAt' in data) || (data.consentAcceptedAt is timestamp && data.consentAcceptedAt <= request.time));
+    }
+
+    function isValidFamily(data) {
+      return isValidId(data.ownerId) &&
+             data.familyName is string && data.familyName.size() >= 2 && data.familyName.size() <= 50 &&
+             isValidInviteCode(data.inviteCode) &&
+             isValidMemberList(data.memberUids) &&
+             data.ownerId in data.memberUids;
+    }
+
+    function isValidFamilyInvite(data) {
+      return isValidId(data.familyId) &&
+             data.familyName is string && data.familyName.size() >= 2 && data.familyName.size() <= 50 &&
+             isValidId(data.ownerId) &&
+             data.active is bool;
+    }
+
+    function isValidFamilyMember(data) {
+      return isValidId(data.userId) &&
+             isValidId(data.familyId) &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+             data.roleLabel in ['OWNER', 'MEMBER'] &&
+             data.locationSharingConsent is bool &&
+             data.consentAcceptedAt is timestamp && data.consentAcceptedAt <= request.time &&
+             isValidInviteCode(data.inviteCode) &&
+             isValidMemberList(data.memberUids);
+    }
+
+    function isValidFamilyDevice(data) {
+      return isValidId(data.deviceUniqueId) &&
+             data.deviceName is string && data.deviceName.size() >= 1 && data.deviceName.size() <= 60 &&
+             isValidId(data.ownerUid) &&
+             data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 80 &&
+             isValidId(data.familyId) &&
+             isValidMemberList(data.memberUids) &&
+             data.ownerUid in data.memberUids &&
+             data.monitoringEnabled is bool &&
+             data.monitoringConsentStatus in ['CONSENTED', 'PAUSED', 'REVOKED'] &&
+             data.locationPermissionGranted is bool &&
+             data.gpsEnabled is bool &&
+             data.batteryPercent is int && data.batteryPercent >= 0 && data.batteryPercent <= 100 &&
+             data.charging is bool &&
+             data.networkConnected is bool &&
+             data.networkType in ['WIFI', 'CELLULAR', 'ETHERNET', 'NONE'] &&
+             data.fcmArchitectureStatus in ['READY_FOR_PHASE_2', 'PENDING_TOKEN'];
+    }
+
+    // 1. User Profiles (PII isolated strictly to account owner)
+    match /users/{userId} {
+      allow get, list: if isSignedIn() && request.auth.uid == userId;
+
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'email', 'locationSharingConsent', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'photoUrl', 'familyId', 'locationSharingConsent', 'consentAcceptedAt', 'createdAt', 'updatedAt']) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       isValidUserProfile(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'displayName', 'email', 'photoUrl', 'familyId',
+                         'locationSharingConsent', 'consentAcceptedAt', 'updatedAt'
+                       ]);
+
+      allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    // 2. Family Groups (restricted strictly to authorized memberUids)
+    match /families/{familyId} {
+      allow get: if isSignedIn() && isValidId(familyId) && request.auth.uid in existing().memberUids;
+      allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+
+      allow create: if isSignedIn() &&
+                       isValidId(familyId) &&
+                       incoming().ownerId == request.auth.uid &&
+                       incoming().memberUids.size() == 1 &&
+                       incoming().memberUids[0] == request.auth.uid &&
+                       incoming().keys().hasAll(['ownerId', 'familyName', 'inviteCode', 'memberUids', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['ownerId', 'familyName', 'inviteCode', 'memberUids', 'createdAt', 'updatedAt']) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       isValidFamily(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(familyId) &&
+                       isValidFamily(incoming()) &&
+                       incoming().ownerId == existing().ownerId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time && (
+                         // Action 1: Owner updates family name or rotates invite code
+                         (request.auth.uid == existing().ownerId &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['familyName', 'inviteCode', 'updatedAt'])) ||
+                         // Action 2: Authenticated member joins via atomic member consent doc
+                         (!(request.auth.uid in existing().memberUids) &&
+                          request.auth.uid in incoming().memberUids &&
+                          incoming().memberUids.hasAll(existing().memberUids) &&
+                          incoming().memberUids.size() == existing().memberUids.size() + 1 &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt']) &&
+                          existsAfter(/databases/$(database)/documents/families/$(familyId)/members/$(request.auth.uid))) ||
+                         // Action 3: Non-owner member leaves the family group
+                         (request.auth.uid != existing().ownerId &&
+                          request.auth.uid in existing().memberUids &&
+                          !(request.auth.uid in incoming().memberUids) &&
+                          existing().memberUids.hasAll(incoming().memberUids) &&
+                          incoming().memberUids.size() == existing().memberUids.size() - 1 &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt']))
+                       );
+
+      allow delete: if isSignedIn() && isValidId(familyId) && existing().ownerId == request.auth.uid;
+
+      // 3. Family Members & Consent Subcollection
+      match /members/{memberUid} {
+        allow get: if isSignedIn() && isValidId(familyId) && isValidId(memberUid) && request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && isValidId(familyId) && request.auth.uid in existing().memberUids;
+
+        allow create: if isSignedIn() &&
+                         isValidId(familyId) &&
+                         isValidId(memberUid) &&
+                         memberUid == request.auth.uid &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().familyId == familyId &&
+                         incoming().locationSharingConsent == true &&
+                         incoming().keys().hasAll(['userId', 'familyId', 'displayName', 'roleLabel', 'locationSharingConsent', 'consentAcceptedAt', 'inviteCode', 'memberUids', 'joinedAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'familyId', 'displayName', 'roleLabel', 'locationSharingConsent', 'consentAcceptedAt', 'inviteCode', 'memberUids', 'joinedAt', 'updatedAt']) &&
+                         incoming().joinedAt is timestamp && incoming().joinedAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidFamilyMember(incoming()) &&
+                         request.auth.uid in incoming().memberUids && (
+                           (incoming().roleLabel == 'OWNER' &&
+                            getAfter(/databases/$(database)/documents/families/$(familyId)).data.ownerId == request.auth.uid &&
+                            getAfter(/databases/$(database)/documents/families/$(familyId)).data.inviteCode == incoming().inviteCode) ||
+                           (incoming().roleLabel == 'MEMBER' &&
+                            get(/databases/$(database)/documents/families/$(familyId)).data.inviteCode == incoming().inviteCode &&
+                            get(/databases/$(database)/documents/familyInvites/$(incoming().inviteCode)).data.active == true &&
+                            get(/databases/$(database)/documents/familyInvites/$(incoming().inviteCode)).data.familyId == familyId)
+                         );
+
+        allow update: if isSignedIn() &&
+                         isValidId(familyId) &&
+                         isValidId(memberUid) &&
+                         memberUid == request.auth.uid &&
+                         isValidFamilyMember(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().familyId == existing().familyId &&
+                         incoming().roleLabel == existing().roleLabel &&
+                         incoming().inviteCode == existing().inviteCode &&
+                         incoming().joinedAt == existing().joinedAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         request.auth.uid in incoming().memberUids &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'displayName', 'locationSharingConsent', 'consentAcceptedAt', 'memberUids', 'updatedAt'
+                         ]);
+
+        allow delete: if isSignedIn() &&
+                         isValidId(familyId) &&
+                         isValidId(memberUid) &&
+                         (memberUid == request.auth.uid ||
+                          get(/databases/$(database)/documents/families/$(familyId)).data.ownerId == request.auth.uid);
+      }
+
+      // 4. Registered Family Devices & Live Telemetry Subcollection
+      match /devices/{deviceId} {
+        allow get: if isSignedIn() && isValidId(familyId) && isValidId(deviceId) && request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && isValidId(familyId) && request.auth.uid in existing().memberUids;
+
+        allow create: if isSignedIn() &&
+                         isValidId(familyId) &&
+                         isValidId(deviceId) &&
+                         incoming().deviceUniqueId == deviceId &&
+                         incoming().ownerUid == request.auth.uid &&
+                         incoming().familyId == familyId &&
+                         incoming().keys().hasAll(['deviceUniqueId', 'deviceName', 'ownerUid', 'ownerName', 'familyId', 'memberUids', 'monitoringEnabled', 'monitoringConsentStatus', 'locationPermissionGranted', 'gpsEnabled', 'batteryPercent', 'charging', 'networkConnected', 'networkType', 'fcmArchitectureStatus', 'registeredAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['deviceUniqueId', 'deviceName', 'ownerUid', 'ownerName', 'familyId', 'memberUids', 'monitoringEnabled', 'monitoringConsentStatus', 'locationPermissionGranted', 'gpsEnabled', 'batteryPercent', 'charging', 'networkConnected', 'networkType', 'fcmArchitectureStatus', 'registeredAt', 'updatedAt']) &&
+                         incoming().registeredAt is timestamp && incoming().registeredAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidFamilyDevice(incoming()) &&
+                         request.auth.uid in incoming().memberUids &&
+                         exists(/databases/$(database)/documents/families/$(familyId)) &&
+                         request.auth.uid in get(/databases/$(database)/documents/families/$(familyId)).data.memberUids;
+
+        allow update: if isSignedIn() &&
+                         isValidId(familyId) &&
+                         isValidId(deviceId) &&
+                         existing().ownerUid == request.auth.uid &&
+                         isValidFamilyDevice(incoming()) &&
+                         incoming().deviceUniqueId == existing().deviceUniqueId &&
+                         incoming().ownerUid == existing().ownerUid &&
+                         incoming().familyId == existing().familyId &&
+                         incoming().registeredAt == existing().registeredAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         request.auth.uid in incoming().memberUids &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'deviceName', 'ownerName', 'memberUids', 'monitoringEnabled',
+                           'monitoringConsentStatus', 'locationPermissionGranted', 'gpsEnabled',
+                           'batteryPercent', 'charging', 'networkConnected', 'networkType',
+                           'fcmArchitectureStatus', 'updatedAt'
+                         ]);
+
+        allow delete: if isSignedIn() &&
+                         isValidId(familyId) &&
+                         isValidId(deviceId) &&
+                         (existing().ownerUid == request.auth.uid ||
+                          get(/databases/$(database)/documents/families/$(familyId)).data.ownerId == request.auth.uid);
+      }
+    }
+
+    // 5. Family Invitations (direct get by secret code only; list blocked)
+    match /familyInvites/{inviteCode} {
+      allow get: if isSignedIn() && isValidInviteCode(inviteCode);
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+                       isValidInviteCode(inviteCode) &&
+                       incoming().ownerId == request.auth.uid &&
+                       incoming().keys().hasAll(['familyId', 'familyName', 'ownerId', 'active', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['familyId', 'familyName', 'ownerId', 'active', 'createdAt', 'updatedAt']) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       isValidFamilyInvite(incoming()) &&
+                       getAfter(/databases/$(database)/documents/families/$(incoming().familyId)).data.ownerId == request.auth.uid &&
+                       getAfter(/databases/$(database)/documents/families/$(incoming().familyId)).data.inviteCode == inviteCode;
+
+      allow update: if isSignedIn() &&
+                       isValidInviteCode(inviteCode) &&
+                       isValidFamilyInvite(incoming()) &&
+                       existing().ownerId == request.auth.uid &&
+                       incoming().ownerId == existing().ownerId &&
+                       incoming().familyId == existing().familyId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['familyName', 'active', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidInviteCode(inviteCode) && existing().ownerId == request.auth.uid;
+    }
+  }
+}
