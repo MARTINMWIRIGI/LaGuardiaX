@@ -69,13 +69,30 @@ export interface FamilyDevice {
   networkConnected: boolean;
   networkType: NetworkTransportType;
   fcmArchitectureStatus: FcmArchitectureStatus;
+  latitude?: number | null;
+  longitude?: number | null;
+  accuracyMeters?: number | null;
+  locationCapturedAt?: Timestamp | null;
   registeredAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface SuperAdminRecord {
+  id: string;
+  userId: string;
+  email?: string | null;
+  label: string;
+  grantedBy: string;
+  createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
 }
 
 export interface DeviceTelemetrySnapshot {
   locationPermissionGranted: boolean;
   gpsEnabled: boolean;
+  latitude: number | null;
+  longitude: number | null;
+  accuracyMeters: number | null;
   batteryPercent: number;
   charging: boolean;
   networkConnected: boolean;

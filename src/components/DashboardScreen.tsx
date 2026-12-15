@@ -3,10 +3,12 @@ import {
   Battery,
   BatteryCharging,
   CheckCircle2,
+  ExternalLink,
   LocateFixed,
   LocateOff,
   MapPin,
   RefreshCw,
+  Share2,
   Shield,
   Smartphone,
   UserPlus,
@@ -24,6 +26,7 @@ interface DashboardScreenProps {
   isBusy: boolean;
   onRefreshTelemetry: () => void;
   onNavigateToFamily: () => void;
+  onShareInviteLink: () => void;
   onRegisterDevice: (deviceName: string, monitoringConsent: boolean) => Promise<void>;
   onToggleMonitoring: (enabled: boolean) => Promise<void>;
 }
@@ -34,6 +37,7 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
   isBusy,
   onRefreshTelemetry,
   onNavigateToFamily,
+  onShareInviteLink,
   onRegisterDevice,
   onToggleMonitoring,
 }) => {
@@ -89,10 +93,18 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
       badgeColor: telemetry.gpsEnabled
         ? 'text-[#059669] bg-[#D1FAE5]'
         : 'text-[#D97706] bg-[#FEF3C7]',
-      primary: telemetry.gpsEnabled ? 'Location Services Active' : 'GPS Inactive',
-      detail: telemetry.gpsEnabled
-        ? 'Geolocation sensor ready'
-        : 'Grant browser location access to enable GPS check',
+      primary:
+        telemetry.latitude !== null && telemetry.longitude !== null
+          ? `${telemetry.latitude.toFixed(4)}, ${telemetry.longitude.toFixed(4)}`
+          : telemetry.gpsEnabled
+          ? 'Location Services Active'
+          : 'GPS Inactive',
+      detail:
+        telemetry.latitude !== null && telemetry.longitude !== null
+          ? `Geolocation fix ±${telemetry.accuracyMeters ?? 0}m`
+          : telemetry.gpsEnabled
+          ? 'Geolocation sensor ready'
+          : 'Grant browser location access to enable GPS check',
       actionLabel: !telemetry.gpsEnabled ? 'Enable' : undefined,
       onAction: !telemetry.gpsEnabled ? handleGrantLocationPermission : undefined,
     },
@@ -201,26 +213,39 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
           </button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3 text-xs font-semibold">
-          <span
-            className={`px-3 py-1 rounded-lg ${
-              isRegistered && isMonitoringActive
-                ? 'bg-[#D1FAE5] text-[#059669]'
+        <div className="flex flex-wrap items-center justify-between gap-3 text-xs font-semibold">
+          <div className="flex flex-wrap items-center gap-3">
+            <span
+              className={`px-3 py-1 rounded-lg ${
+                isRegistered && isMonitoringActive
+                  ? 'bg-[#D1FAE5] text-[#059669]'
+                  : isRegistered
+                  ? 'bg-[#FEF3C7] text-[#D97706]'
+                  : 'bg-[#DCE9FF] text-[#003287]'
+              }`}
+            >
+              {isRegistered && isMonitoringActive
+                ? 'Shield Active'
                 : isRegistered
-                ? 'bg-[#FEF3C7] text-[#D97706]'
-                : 'bg-[#DCE9FF] text-[#003287]'
-            }`}
-          >
-            {isRegistered && isMonitoringActive
-              ? 'Shield Active'
-              : isRegistered
-              ? 'Monitoring Paused'
-              : 'Setup Pending'}
-          </span>
-          {data.familyGroup && (
-            <span className="px-3 py-1 rounded-lg bg-[#0A1628] text-white font-mono tabular-nums">
-              {data.familyGroup.memberUids.length} Member(s)
+                ? 'Monitoring Paused'
+                : 'Setup Pending'}
             </span>
+            {data.familyGroup && (
+              <span className="px-3 py-1 rounded-lg bg-[#0A1628] text-white font-mono tabular-nums">
+                {data.familyGroup.memberUids.length} Member(s)
+              </span>
+            )}
+          </div>
+
+          {data.familyGroup && (
+            <button
+              type="button"
+              onClick={onShareInviteLink}
+              className="inline-flex items-center gap-1.5 min-h-[36px] px-3.5 py-1.5 rounded-xl bg-[#2979FF] text-white text-xs font-semibold hover:bg-[#1E63D6] transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Share2 className="w-3.5 h-3.5" />
+              <span>Share Invite Link</span>
+            </button>
           )}
         </div>
       </section>
@@ -464,6 +489,24 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
                         {device.networkConnected ? device.networkType : 'Offline'}
                       </span>
                     </div>
+
+                    {typeof device.latitude === 'number' && typeof device.longitude === 'number' && (
+                      <div className="pt-2 border-t border-[#E2E8F0] flex items-center justify-between gap-3 text-xs">
+                        <span className="font-mono tabular-nums text-[#334155]">
+                          {device.latitude.toFixed(5)}, {device.longitude.toFixed(5)}
+                          {typeof device.accuracyMeters === 'number' ? ` (±${device.accuracyMeters}m)` : ''}
+                        </span>
+                        <a
+                          href={`https://www.google.com/maps?q=${device.latitude},${device.longitude}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 font-semibold text-[#2979FF] hover:text-[#1E63D6] whitespace-nowrap shrink-0"
+                        >
+                          Map
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </a>
+                      </div>
+                    )}
                   </div>
                 );
               })}

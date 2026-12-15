@@ -3,8 +3,10 @@ import {
   Check,
   Copy,
   KeyRound,
+  Link2,
   LogOut,
   RefreshCw,
+  Share2,
   ShieldCheck,
   Users,
 } from 'lucide-react';
@@ -46,9 +48,16 @@ export const FamilyScreen: React.FC<FamilyScreenProps> = ({
   const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [showLeaveConfirm, setShowLeaveConfirm] = useState(false);
   const [copiedInvite, setCopiedInvite] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
 
   const family = data.familyGroup;
   const isOwner = family?.ownerId === data.userProfile?.userId;
+
+  const getShareUrl = (code: string) => {
+    const origin =
+      typeof window !== 'undefined' ? window.location.origin : '';
+    return `${origin}/?invite=${encodeURIComponent(code)}`;
+  };
 
   const handleCopyInvite = async (code: string) => {
     try {
@@ -59,6 +68,35 @@ export const FamilyScreen: React.FC<FamilyScreenProps> = ({
     } catch {
       onShowToastMessage('Unable to access clipboard');
     }
+  };
+
+  const handleCopyInviteLink = async (code: string) => {
+    const url = getShareUrl(code);
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedLink(true);
+      onShowToastMessage('Family setup link copied');
+      setTimeout(() => setCopiedLink(false), 2000);
+    } catch {
+      onShowToastMessage('Unable to access clipboard');
+    }
+  };
+
+  const handleShareInviteLink = async (code: string, groupName: string) => {
+    const url = getShareUrl(code);
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({
+          title: `Join ${groupName} on GuardianX Family`,
+          text: `Tap this link to install GuardianX Family, accept permissions, and register your device in ${groupName} (Invite code: ${code}).`,
+          url,
+        });
+        return;
+      } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') return;
+      }
+    }
+    await handleCopyInviteLink(code);
   };
 
   if (!family) {
@@ -316,6 +354,45 @@ export const FamilyScreen: React.FC<FamilyScreenProps> = ({
                 <span>Rotate Code</span>
               </button>
             )}
+          </div>
+        </div>
+
+        {/* Shareable 1-Link Onboarding URL */}
+        <div className="rounded-2xl bg-[#0A1628] border border-[#1E3A5F] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-start gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-[#162C4D] text-[#5393FF] flex items-center justify-center shrink-0">
+              <Link2 className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-semibold text-white">
+                Share One-Tap Family Setup Link
+              </p>
+              <p className="text-xs text-white/70 mt-0.5">
+                Prompts members to install GuardianX, accept permissions, and register their device automatically.
+              </p>
+              <p className="font-mono text-xs text-[#5393FF] mt-1 truncate">
+                {getShareUrl(family.inviteCode)}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => void handleCopyInviteLink(family.inviteCode)}
+              className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-xl bg-[#162C4D] text-white text-xs font-semibold hover:bg-[#1E3A5F] transition-colors whitespace-nowrap cursor-pointer"
+            >
+              {copiedLink ? <Check className="w-4 h-4 text-[#059669]" /> : <Copy className="w-4 h-4" />}
+              <span>{copiedLink ? 'Link Copied' : 'Copy Link'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleShareInviteLink(family.inviteCode, family.familyName)}
+              className="inline-flex items-center gap-1.5 min-h-[40px] px-4 py-2 rounded-xl bg-[#2979FF] text-white text-xs font-semibold hover:bg-[#1E63D6] transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Share2 className="w-4 h-4" />
+              <span>Share Link</span>
+            </button>
           </div>
         </div>
 

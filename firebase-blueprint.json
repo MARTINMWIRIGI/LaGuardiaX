@@ -83,10 +83,28 @@
         "networkConnected": { "type": "boolean", "description": "Whether device has active internet connectivity." },
         "networkType": { "type": "string", "enum": ["WIFI", "CELLULAR", "ETHERNET", "NONE"], "description": "Active network transport type." },
         "fcmArchitectureStatus": { "type": "string", "enum": ["READY_FOR_PHASE_2", "PENDING_TOKEN"], "description": "FCM remote command pipeline readiness status." },
+        "latitude": { "type": "number", "description": "Optional latest WGS84 latitude when location sharing is consented and active." },
+        "longitude": { "type": "number", "description": "Optional latest WGS84 longitude when location sharing is consented and active." },
+        "accuracyMeters": { "type": "integer", "description": "Optional GPS horizontal accuracy radius in meters." },
+        "locationCapturedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of latest GPS coordinate sync." },
         "registeredAt": { "type": "string", "format": "date-time", "description": "Server timestamp when device was registered." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of latest telemetry update." }
       },
       "required": ["deviceUniqueId", "deviceName", "ownerUid", "ownerName", "familyId", "memberUids", "monitoringEnabled", "monitoringConsentStatus", "locationPermissionGranted", "gpsEnabled", "batteryPercent", "charging", "networkConnected", "networkType", "fcmArchitectureStatus", "registeredAt", "updatedAt"]
+    },
+    "SuperAdmin": {
+      "title": "SuperAdmin",
+      "description": "Delegated Super Admin record granting read access to global fleet device locations and admin console management.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the delegated Super Admin." },
+        "email": { "type": "string", "description": "Optional reference email for the Super Admin operator." },
+        "label": { "type": "string", "description": "Human-readable role or operator label." },
+        "grantedBy": { "type": "string", "description": "UID of the Super Admin who granted access." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "label", "grantedBy", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -94,9 +112,13 @@
       "schema": { "$ref": "#/entities/UserProfile" },
       "description": "Owner-isolated user profile and location-sharing consent document."
     },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/SuperAdmin" },
+      "description": "Authorized Super Admin UID allowlist managed exclusively by Super Admins."
+    },
     "/families/{familyId}": {
       "schema": { "$ref": "#/entities/FamilyGroup" },
-      "description": "Family safety group restricted to authorized memberUids."
+      "description": "Family safety group restricted to authorized memberUids and Super Admins."
     },
     "/familyInvites/{inviteCode}": {
       "schema": { "$ref": "#/entities/FamilyInvite" },
@@ -108,7 +130,7 @@
     },
     "/families/{familyId}/devices/{deviceId}": {
       "schema": { "$ref": "#/entities/FamilyDevice" },
-      "description": "Registered family devices and live status telemetry visible to group members."
+      "description": "Registered family devices, live status telemetry, and GPS coordinates visible to group members and Super Admins."
     }
   }
 }

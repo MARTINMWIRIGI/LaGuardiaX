@@ -20,6 +20,14 @@ service cloud.firestore {
       return resource.data;
     }
 
+    function isSuperAdmin() {
+      return isSignedIn() && (
+        (request.auth.token.email == 'imperialenterprisekenya@gmail.com' &&
+         request.auth.token.email_verified == true) ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -43,6 +51,13 @@ service cloud.firestore {
              (!('familyId' in data) || isValidId(data.familyId)) &&
              data.locationSharingConsent is bool &&
              (!('consentAcceptedAt' in data) || (data.consentAcceptedAt is timestamp && data.consentAcceptedAt <= request.time));
+    }
+
+    function isValidSuperAdmin(data) {
+      return isValidId(data.userId) &&
+             (!('email' in data) || (data.email is string && data.email.size() <= 120)) &&
+             data.label is string && data.label.size() >= 1 && data.label.size() <= 80 &&
+             isValidId(data.grantedBy);
     }
 
     function isValidFamily(data) {
@@ -87,7 +102,12 @@ service cloud.firestore {
              data.charging is bool &&
              data.networkConnected is bool &&
              data.networkType in ['WIFI', 'CELLULAR', 'ETHERNET', 'NONE'] &&
-             data.fcmArchitectureStatus in ['READY_FOR_PHASE_2', 'PENDING_TOKEN'];
+             data.fcmArchitectureStatus in ['READY_FOR_PHASE_2', 'PENDING_TOKEN'] &&
+             (('latitude' in data) == ('longitude' in data)) &&
+             (!('latitude' in data) || (data.latitude is number && data.latitude >= -90 && data.latitude <= 90)) &&
+             (!('longitude' in data) || (data.longitude is number && data.longitude >= -180 && data.longitude <= 180)) &&
+             (!('accuracyMeters' in data) || (data.accuracyMeters is int && data.accuracyMeters >= 0 && data.accuracyMeters <= 100000)) &&
+             (!('locationCapturedAt' in data) || (data.locationCapturedAt is timestamp && data.locationCapturedAt <= request.time));
     }
 
     // 1. User Profiles (PII isolated strictly to account owner)
@@ -119,10 +139,36 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
     }
 
-    // 2. Family Groups (restricted strictly to authorized memberUids)
+    // 2. Super Admin Allowlist (managed strictly by verified Super Admins)
+    match /admins/{adminUid} {
+      allow get: if isSignedIn() && isValidId(adminUid) && (request.auth.uid == adminUid || isSuperAdmin());
+      allow list: if isSuperAdmin();
+
+      allow create: if isSuperAdmin() &&
+                       isValidId(adminUid) &&
+                       incoming().userId == adminUid &&
+                       incoming().grantedBy == request.auth.uid &&
+                       incoming().keys().hasAll(['userId', 'label', 'grantedBy', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'email', 'label', 'grantedBy', 'createdAt', 'updatedAt']) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       isValidSuperAdmin(incoming());
+
+      allow update: if isSuperAdmin() &&
+                       isValidId(adminUid) &&
+                       isValidSuperAdmin(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['email', 'label', 'grantedBy', 'updatedAt']);
+
+      allow delete: if isSuperAdmin() && isValidId(adminUid) && adminUid != request.auth.uid;
+    }
+
+    // 3. Family Groups (restricted strictly to authorized memberUids or Super Admin)
     match /families/{familyId} {
-      allow get: if isSignedIn() && isValidId(familyId) && request.auth.uid in existing().memberUids;
-      allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+      allow get: if isSignedIn() && isValidId(familyId) && (request.auth.uid in existing().memberUids || isSuperAdmin());
+      allow list: if isSignedIn() && (request.auth.uid in existing().memberUids || isSuperAdmin());
 
       allow create: if isSignedIn() &&
                        isValidId(familyId) &&
@@ -162,10 +208,10 @@ service cloud.firestore {
 
       allow delete: if isSignedIn() && isValidId(familyId) && existing().ownerId == request.auth.uid;
 
-      // 3. Family Members & Consent Subcollection
+      // 4. Family Members & Consent Subcollection
       match /members/{memberUid} {
-        allow get: if isSignedIn() && isValidId(familyId) && isValidId(memberUid) && request.auth.uid in existing().memberUids;
-        allow list: if isSignedIn() && isValidId(familyId) && request.auth.uid in existing().memberUids;
+        allow get: if isSignedIn() && isValidId(familyId) && isValidId(memberUid) && (request.auth.uid in existing().memberUids || isSuperAdmin());
+        allow list: if isSignedIn() && isValidId(familyId) && (request.auth.uid in existing().memberUids || isSuperAdmin());
 
         allow create: if isSignedIn() &&
                          isValidId(familyId) &&
@@ -212,10 +258,10 @@ service cloud.firestore {
                           get(/databases/$(database)/documents/families/$(familyId)).data.ownerId == request.auth.uid);
       }
 
-      // 4. Registered Family Devices & Live Telemetry Subcollection
+      // 5. Registered Family Devices & Live Telemetry / GPS Subcollection
       match /devices/{deviceId} {
-        allow get: if isSignedIn() && isValidId(familyId) && isValidId(deviceId) && request.auth.uid in existing().memberUids;
-        allow list: if isSignedIn() && isValidId(familyId) && request.auth.uid in existing().memberUids;
+        allow get: if isSignedIn() && isValidId(familyId) && isValidId(deviceId) && (request.auth.uid in existing().memberUids || isSuperAdmin());
+        allow list: if isSignedIn() && isValidId(familyId) && (request.auth.uid in existing().memberUids || isSuperAdmin());
 
         allow create: if isSignedIn() &&
                          isValidId(familyId) &&
@@ -224,7 +270,7 @@ service cloud.firestore {
                          incoming().ownerUid == request.auth.uid &&
                          incoming().familyId == familyId &&
                          incoming().keys().hasAll(['deviceUniqueId', 'deviceName', 'ownerUid', 'ownerName', 'familyId', 'memberUids', 'monitoringEnabled', 'monitoringConsentStatus', 'locationPermissionGranted', 'gpsEnabled', 'batteryPercent', 'charging', 'networkConnected', 'networkType', 'fcmArchitectureStatus', 'registeredAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['deviceUniqueId', 'deviceName', 'ownerUid', 'ownerName', 'familyId', 'memberUids', 'monitoringEnabled', 'monitoringConsentStatus', 'locationPermissionGranted', 'gpsEnabled', 'batteryPercent', 'charging', 'networkConnected', 'networkType', 'fcmArchitectureStatus', 'registeredAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['deviceUniqueId', 'deviceName', 'ownerUid', 'ownerName', 'familyId', 'memberUids', 'monitoringEnabled', 'monitoringConsentStatus', 'locationPermissionGranted', 'gpsEnabled', 'batteryPercent', 'charging', 'networkConnected', 'networkType', 'fcmArchitectureStatus', 'latitude', 'longitude', 'accuracyMeters', 'locationCapturedAt', 'registeredAt', 'updatedAt']) &&
                          incoming().registeredAt is timestamp && incoming().registeredAt <= request.time &&
                          incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
                          isValidFamilyDevice(incoming()) &&
@@ -247,7 +293,8 @@ service cloud.firestore {
                            'deviceName', 'ownerName', 'memberUids', 'monitoringEnabled',
                            'monitoringConsentStatus', 'locationPermissionGranted', 'gpsEnabled',
                            'batteryPercent', 'charging', 'networkConnected', 'networkType',
-                           'fcmArchitectureStatus', 'updatedAt'
+                           'fcmArchitectureStatus', 'latitude', 'longitude', 'accuracyMeters',
+                           'locationCapturedAt', 'updatedAt'
                          ]);
 
         allow delete: if isSignedIn() &&
@@ -258,7 +305,12 @@ service cloud.firestore {
       }
     }
 
-    // 5. Family Invitations (direct get by secret code only; list blocked)
+    // 6. Collection-Group Read for Super Admin Fleet Device & Location Dashboard
+    match /{path=**}/devices/{deviceId} {
+      allow get, list: if isSuperAdmin();
+    }
+
+    // 7. Family Invitations (direct get by secret code only; list blocked)
     match /familyInvites/{inviteCode} {
       allow get: if isSignedIn() && isValidInviteCode(inviteCode);
       allow list: if false;

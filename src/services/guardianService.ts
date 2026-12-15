@@ -3,9 +3,12 @@ import {
   arrayRemove,
   arrayUnion,
   collection,
+  collectionGroup,
+  deleteDoc,
   deleteField,
   doc,
   getDoc,
+  getDocs,
   limit,
   onSnapshot,
   query,
@@ -24,8 +27,11 @@ import {
   FamilyInvite,
   FamilyMember,
   MonitoringConsentStatus,
+  SuperAdminRecord,
   UserProfile,
 } from '../types/guardian';
+
+export const BOOTSTRAPPED_SUPER_ADMIN_EMAIL = 'imperialenterprisekenya@gmail.com';
 
 function requireUserId(): string {
   const uid = auth.currentUser?.uid;
@@ -330,6 +336,51 @@ export async function joinFamilyGroup(
   return invite.familyName;
 }
 
+export async function joinFamilyAndRegisterDevice(
+  rawCode: string,
+  displayName: string,
+  deviceUniqueId: string,
+  deviceName: string,
+  telemetry: DeviceTelemetrySnapshot,
+  existingFamily: FamilyGroup | null
+): Promise<string> {
+  const uid = requireUserId();
+  const cleanDisplayName = (displayName.trim() || 'Family Member').slice(0, 80);
+  const invite = await lookupInvite(rawCode);
+
+  if (existingFamily && existingFamily.id !== invite.familyId) {
+    throw new Error(
+      `You are already a member of "${existingFamily.familyName}". Leave that group first before joining "${invite.familyName}".`
+    );
+  }
+
+  let targetFamily = existingFamily;
+  if (!targetFamily) {
+    await joinFamilyGroup(rawCode, cleanDisplayName, true);
+    const familySnap = await getDoc(doc(db, 'families', invite.familyId));
+    if (!familySnap.exists()) {
+      throw new Error('Family group not found after joining.');
+    }
+    targetFamily = {
+      id: familySnap.id,
+      ...(familySnap.data() as Omit<FamilyGroup, 'id'>),
+    };
+  } else if (!targetFamily.memberUids.includes(uid)) {
+    throw new Error('Unable to verify membership in target family group.');
+  }
+
+  await registerDevice(
+    targetFamily,
+    deviceUniqueId,
+    deviceName,
+    cleanDisplayName,
+    true,
+    telemetry
+  );
+
+  return targetFamily.familyName;
+}
+
 export async function regenerateInviteCode(family: FamilyGroup): Promise<string> {
   const uid = requireUserId();
   if (family.ownerId !== uid) {
@@ -384,6 +435,13 @@ export async function registerDevice(
   const consentStatus: MonitoringConsentStatus = monitoringConsent ? 'CONSENTED' : 'PAUSED';
   const path = `families/${family.id}/devices/${deviceUniqueId}`;
 
+  const hasCoords =
+    monitoringConsent &&
+    telemetry.latitude !== null &&
+    telemetry.longitude !== null &&
+    Number.isFinite(telemetry.latitude) &&
+    Number.isFinite(telemetry.longitude);
+
   try {
     await setDoc(doc(db, 'families', family.id, 'devices', deviceUniqueId), {
       deviceUniqueId,
@@ -401,6 +459,16 @@ export async function registerDevice(
       networkConnected: telemetry.networkConnected,
       networkType: telemetry.networkType,
       fcmArchitectureStatus: 'READY_FOR_PHASE_2',
+      ...(hasCoords
+        ? {
+            latitude: telemetry.latitude,
+            longitude: telemetry.longitude,
+            ...(telemetry.accuracyMeters !== null
+              ? { accuracyMeters: telemetry.accuracyMeters }
+              : {}),
+            locationCapturedAt: serverTimestamp(),
+          }
+        : {}),
       registeredAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -434,6 +502,20 @@ export async function syncOwnDeviceAndMembership(
   }
 
   if (device && device.ownerUid === uid) {
+    const canShareCoords =
+      device.monitoringEnabled &&
+      device.monitoringConsentStatus === 'CONSENTED' &&
+      telemetry.latitude !== null &&
+      telemetry.longitude !== null &&
+      Number.isFinite(telemetry.latitude) &&
+      Number.isFinite(telemetry.longitude);
+
+    const coordsChanged =
+      canShareCoords &&
+      (device.latitude !== telemetry.latitude ||
+        device.longitude !== telemetry.longitude ||
+        (device.accuracyMeters ?? null) !== telemetry.accuracyMeters);
+
     const telemetryChanged =
       device.locationPermissionGranted !== telemetry.locationPermissionGranted ||
       device.gpsEnabled !== telemetry.gpsEnabled ||
@@ -441,6 +523,7 @@ export async function syncOwnDeviceAndMembership(
       device.charging !== telemetry.charging ||
       device.networkConnected !== telemetry.networkConnected ||
       device.networkType !== telemetry.networkType ||
+      coordsChanged ||
       JSON.stringify(device.memberUids) !== JSON.stringify(targetMembers);
 
     if (telemetryChanged) {
@@ -452,6 +535,16 @@ export async function syncOwnDeviceAndMembership(
         charging: telemetry.charging,
         networkConnected: telemetry.networkConnected,
         networkType: telemetry.networkType,
+        ...(coordsChanged
+          ? {
+              latitude: telemetry.latitude,
+              longitude: telemetry.longitude,
+              ...(telemetry.accuracyMeters !== null
+                ? { accuracyMeters: telemetry.accuracyMeters }
+                : { accuracyMeters: deleteField() }),
+              locationCapturedAt: serverTimestamp(),
+            }
+          : {}),
         updatedAt: serverTimestamp(),
       });
       hasWrites = true;
@@ -522,6 +615,10 @@ export async function updateLocationSharingConsent(
       batch.update(doc(db, 'families', familyId, 'devices', myDeviceId), {
         monitoringEnabled: false,
         monitoringConsentStatus: 'REVOKED',
+        latitude: deleteField(),
+        longitude: deleteField(),
+        accuracyMeters: deleteField(),
+        locationCapturedAt: deleteField(),
         updatedAt: serverTimestamp(),
       });
     }
@@ -563,5 +660,108 @@ export async function leaveFamilyGroup(
     await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `families/${family.id}`);
+  }
+}
+
+export function isBootstrappedSuperAdmin(user: User | null): boolean {
+  if (!user) return false;
+  return (
+    user.email?.toLowerCase() === BOOTSTRAPPED_SUPER_ADMIN_EMAIL.toLowerCase() &&
+    user.emailVerified === true
+  );
+}
+
+export async function checkIsSuperAdmin(user: User | null): Promise<boolean> {
+  if (!user) return false;
+  if (isBootstrappedSuperAdmin(user)) return true;
+  try {
+    const snap = await getDoc(doc(db, 'admins', user.uid));
+    return snap.exists();
+  } catch {
+    return false;
+  }
+}
+
+export async function fetchAllFleetData(): Promise<{
+  families: FamilyGroup[];
+  devices: FamilyDevice[];
+  admins: SuperAdminRecord[];
+}> {
+  requireUserId();
+  let familiesSnap;
+  let devicesSnap;
+  let adminsSnap;
+
+  try {
+    [familiesSnap, devicesSnap, adminsSnap] = await Promise.all([
+      getDocs(query(collection(db, 'families'), limit(100))),
+      getDocs(query(collectionGroup(db, 'devices'), limit(200))),
+      getDocs(query(collection(db, 'admins'), limit(50))),
+    ]);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'collectionGroup/devices');
+  }
+
+  const families: FamilyGroup[] = familiesSnap.docs.map((d) => ({
+    id: d.id,
+    ...(d.data() as Omit<FamilyGroup, 'id'>),
+  }));
+
+  const devices: FamilyDevice[] = devicesSnap.docs.map((d) => ({
+    id: d.id,
+    ...(d.data() as Omit<FamilyDevice, 'id'>),
+  }));
+
+  const admins: SuperAdminRecord[] = adminsSnap.docs.map((d) => ({
+    id: d.id,
+    ...(d.data() as Omit<SuperAdminRecord, 'id'>),
+  }));
+
+  return { families, devices, admins };
+}
+
+export async function grantSuperAdmin(
+  targetUid: string,
+  label: string,
+  email?: string
+): Promise<void> {
+  const granterUid = requireUserId();
+  const cleanUid = targetUid.trim();
+  const cleanLabel = label.trim().slice(0, 80);
+  const cleanEmail = email?.trim().slice(0, 120);
+
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(cleanUid)) {
+    throw new Error('Firebase UID must be 1-128 alphanumeric, dash, or underscore characters.');
+  }
+  if (!cleanLabel) {
+    throw new Error('Operator label is required.');
+  }
+
+  const path = `admins/${cleanUid}`;
+  try {
+    await setDoc(doc(db, 'admins', cleanUid), {
+      userId: cleanUid,
+      ...(cleanEmail ? { email: cleanEmail } : {}),
+      label: cleanLabel,
+      grantedBy: granterUid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function revokeSuperAdmin(targetUid: string): Promise<void> {
+  const granterUid = requireUserId();
+  const cleanUid = targetUid.trim();
+  if (cleanUid === granterUid) {
+    throw new Error('You cannot revoke your own Super Admin record.');
+  }
+  const path = `admins/${cleanUid}`;
+  try {
+    await deleteDoc(doc(db, 'admins', cleanUid));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }

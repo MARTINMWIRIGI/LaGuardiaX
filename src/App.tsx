@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
-import { LayoutDashboard, Settings, Shield, Users, X } from 'lucide-react';
+import { LayoutDashboard, Settings, Shield, ShieldCheck, Users, X } from 'lucide-react';
+import { AdminFleetDashboard } from './components/AdminFleetDashboard';
 import { DashboardScreen } from './components/DashboardScreen';
 import { FamilyScreen } from './components/FamilyScreen';
+import { InviteOnboardingModal } from './components/InviteOnboardingModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { SettingsScreen } from './components/SettingsScreen';
@@ -11,11 +13,14 @@ import {
   getDefaultDeviceName,
   getOrCreateDeviceId,
   readDeviceTelemetrySnapshot,
+  requestBrowserGeolocationPermission,
 } from './lib/deviceTelemetry';
 import { auth } from './lib/firebase';
 import {
+  checkIsSuperAdmin,
   createFamilyGroup,
   ensureUserProfile,
+  joinFamilyAndRegisterDevice,
   joinFamilyGroup,
   leaveFamilyGroup,
   lookupInvite,
@@ -41,11 +46,36 @@ import {
   UserProfile,
 } from './types/guardian';
 
-type RouteDestination = 'dashboard' | 'family' | 'settings';
+type RouteDestination = 'dashboard' | 'family' | 'settings' | 'admin';
+
+const PENDING_INVITE_STORAGE_KEY = 'guardianx_pending_invite_code';
+
+function readInitialInviteCode(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const rawParam = params.get('invite') || params.get('join');
+    if (rawParam) {
+      const cleaned = rawParam.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+      if (cleaned.length >= 6 && cleaned.length <= 10) {
+        localStorage.setItem(PENDING_INVITE_STORAGE_KEY, cleaned);
+        return cleaned;
+      }
+    }
+    const stored = localStorage.getItem(PENDING_INVITE_STORAGE_KEY);
+    if (stored && /^[A-Z0-9]{6,10}$/.test(stored)) {
+      return stored;
+    }
+  } catch {
+    // Ignore storage/URL access errors
+  }
+  return null;
+}
 
 export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [isSuperAdmin, setIsSuperAdmin] = useState(false);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const [familyGroup, setFamilyGroup] = useState<FamilyGroup | null>(null);
   const [members, setMembers] = useState<FamilyMember[]>([]);
@@ -56,6 +86,9 @@ export default function App() {
   const [telemetry, setTelemetry] = useState<DeviceTelemetrySnapshot>({
     locationPermissionGranted: false,
     gpsEnabled: false,
+    latitude: null,
+    longitude: null,
+    accuracyMeters: null,
     batteryPercent: 100,
     charging: true,
     networkConnected: true,
@@ -69,6 +102,24 @@ export default function App() {
   const [authError, setAuthError] = useState<string | null>(null);
   const [feedbackMessage, setFeedbackMessage] = useState<string | null>(null);
   const [previewInvite, setPreviewInvite] = useState<FamilyInvite | null>(null);
+  const [pendingInviteCode, setPendingInviteCode] = useState<string | null>(() =>
+    readInitialInviteCode()
+  );
+
+  const clearPendingInvite = useCallback(() => {
+    setPendingInviteCode(null);
+    try {
+      localStorage.removeItem(PENDING_INVITE_STORAGE_KEY);
+      if (typeof window !== 'undefined' && window.location.search) {
+        const url = new URL(window.location.href);
+        url.searchParams.delete('invite');
+        url.searchParams.delete('join');
+        window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+      }
+    } catch {
+      // Ignore URL/storage cleanup failures
+    }
+  }, []);
 
   const refreshTelemetry = useCallback(async () => {
     const snap = await readDeviceTelemetrySnapshot();
@@ -82,10 +133,19 @@ export default function App() {
       setFirebaseUser(user);
       setAuthReady(true);
       if (!user) {
+        setIsSuperAdmin(false);
+        setActiveRoute('dashboard');
         setUserProfile(null);
         setFamilyGroup(null);
         setMembers([]);
         setDevices([]);
+      } else {
+        void checkIsSuperAdmin(user).then((allowed) => {
+          setIsSuperAdmin(allowed);
+          if (!allowed) {
+            setActiveRoute((prev) => (prev === 'admin' ? 'dashboard' : prev));
+          }
+        });
       }
     });
     return unsubscribe;
@@ -379,6 +439,58 @@ export default function App() {
     }
   };
 
+  const handleShareInviteLink = async () => {
+    if (!familyGroup) return;
+    const url = `${window.location.origin}/?invite=${encodeURIComponent(familyGroup.inviteCode)}`;
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({
+          title: `Join ${familyGroup.familyName} on GuardianX Family`,
+          text: `Tap this link to install GuardianX Family, accept permissions, and register your device in ${familyGroup.familyName}.`,
+          url,
+        });
+        return;
+      } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') return;
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(url);
+      setFeedbackMessage('Family setup link copied to clipboard');
+    } catch {
+      setFeedbackMessage(`Share this link: ${url}`);
+    }
+  };
+
+  const handleCompleteInviteOnboarding = async (code: string, deviceName: string) => {
+    setIsBusy(true);
+    try {
+      if (!telemetry.locationPermissionGranted) {
+        await requestBrowserGeolocationPermission();
+      }
+      const freshTelemetry = await refreshTelemetry();
+      const displayName =
+        userProfile?.displayName || firebaseUser?.displayName || 'Family Member';
+      const joinedName = await joinFamilyAndRegisterDevice(
+        code,
+        displayName,
+        localDeviceId,
+        deviceName,
+        freshTelemetry,
+        familyGroup
+      );
+      clearPendingInvite();
+      setActiveRoute('dashboard');
+      setFeedbackMessage(`Joined ${joinedName} and registered ${deviceName}`);
+    } catch (err) {
+      setFeedbackMessage(
+        err instanceof Error ? err.message : 'Unable to complete invite setup'
+      );
+    } finally {
+      setIsBusy(false);
+    }
+  };
+
   if (!authReady) {
     return (
       <div className="min-h-screen bg-[#0A1628] text-white flex items-center justify-center p-6">
@@ -400,6 +512,7 @@ export default function App() {
           onSignIn={handleSignIn}
           isSigningIn={isSigningIn}
           authError={authError}
+          pendingInviteCode={pendingInviteCode}
         />
         <OfflineIndicator />
       </>
@@ -424,6 +537,7 @@ export default function App() {
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { id: 'family', label: 'Family', icon: Users },
     { id: 'settings', label: 'Settings', icon: Settings },
+    ...(isSuperAdmin ? [{ id: 'admin' as const, label: 'Super Admin', icon: ShieldCheck }] : []),
   ];
 
   return (
@@ -495,6 +609,25 @@ export default function App() {
 
       {/* Active Screen */}
       <main>
+        {pendingInviteCode &&
+          !(
+            familyGroup &&
+            familyGroup.inviteCode === pendingInviteCode &&
+            dashboardData.currentDevice !== null
+          ) && (
+            <InviteOnboardingModal
+              inviteCode={pendingInviteCode}
+              defaultDeviceName={defaultDeviceName}
+              localDeviceId={localDeviceId}
+              existingFamily={familyGroup}
+              telemetry={telemetry}
+              isBusy={isBusy}
+              onRefreshTelemetry={refreshTelemetry}
+              onCompleteOnboarding={handleCompleteInviteOnboarding}
+              onDismiss={clearPendingInvite}
+            />
+          )}
+
         {activeRoute === 'dashboard' && (
           <DashboardScreen
             data={dashboardData}
@@ -502,6 +635,7 @@ export default function App() {
             isBusy={isBusy}
             onRefreshTelemetry={handleRefreshTelemetryAndSync}
             onNavigateToFamily={() => setActiveRoute('family')}
+            onShareInviteLink={() => void handleShareInviteLink()}
             onRegisterDevice={handleRegisterDevice}
             onToggleMonitoring={handleToggleMonitoring}
           />
@@ -532,6 +666,13 @@ export default function App() {
             onSignOut={signOutUser}
           />
         )}
+
+        {activeRoute === 'admin' && isSuperAdmin && (
+          <AdminFleetDashboard
+            firebaseUser={firebaseUser}
+            onShowToastMessage={setFeedbackMessage}
+          />
+        )}
       </main>
 
       {/* Mobile Bottom Navigation */}
@@ -539,7 +680,7 @@ export default function App() {
         aria-label="Mobile navigation"
         className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#10223D]/95 backdrop-blur-md border-t border-[#1E3A5F] pb-safe"
       >
-        <div className="grid grid-cols-3 h-16 items-center">
+        <div className={`grid ${isSuperAdmin ? 'grid-cols-4' : 'grid-cols-3'} h-16 items-center`}>
           {navItems.map((item) => {
             const IconComp = item.icon;
             const selected = activeRoute === item.id;

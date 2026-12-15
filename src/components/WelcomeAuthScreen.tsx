@@ -6,12 +6,14 @@ interface WelcomeAuthScreenProps {
   onSignIn: () => void;
   isSigningIn: boolean;
   authError: string | null;
+  pendingInviteCode?: string | null;
 }
 
 export const WelcomeAuthScreen: React.FC<WelcomeAuthScreenProps> = ({
   onSignIn,
   isSigningIn,
   authError,
+  pendingInviteCode,
 }) => {
   return (
     <div className="min-h-screen bg-[#0A1628] text-white flex flex-col">
@@ -61,6 +63,20 @@ export const WelcomeAuthScreen: React.FC<WelcomeAuthScreenProps> = ({
         {/* Right: Crisp White Zero-Trust Security Card + Google Sign-In CTA */}
         <div className="lg:col-span-6">
           <div className="rounded-2xl bg-white text-[#0B162C] border border-[#D5E1F0] p-6 sm:p-8 shadow-sm space-y-5">
+            {pendingInviteCode && (
+              <div className="rounded-xl bg-[#EFF6FF] border border-[#BFDBFE] p-4 space-y-3">
+                <div>
+                  <p className="text-xs font-bold text-[#1D4ED8]">
+                    Family Invite Link Ready · Code {pendingInviteCode}
+                  </p>
+                  <p className="text-xs text-[#1E3A8A] mt-1 leading-relaxed">
+                    Sign in with Google below to install GuardianX, accept permissions, and register this device to your family circle in one guided step.
+                  </p>
+                </div>
+                <PWAInstallButton variant="card" />
+              </div>
+            )}
+
             <h2 className="font-display text-lg font-bold text-[#0B162C]">
               Zero-Trust Family Protection
             </h2>
@@ -130,7 +146,13 @@ export const WelcomeAuthScreen: React.FC<WelcomeAuthScreenProps> = ({
                   d="M21.35 11.1h-9.17v2.73h6.51c-.33 3.81-3.5 5.44-6.5 5.44C8.36 19.27 5 16.25 5 12c0-4.1 3.2-7.27 7.2-7.27 3.09 0 4.9 1.97 4.9 1.97L19 4.72S16.56 2 12.1 2C6.42 2 2.03 6.8 2.03 12c0 5.05 4.13 10 10.22 10 5.35 0 9.25-3.67 9.25-9.09 0-1.15-.15-1.81-.15-1.81z"
                 />
               </svg>
-              <span>{isSigningIn ? 'Authenticating...' : 'Sign in with Google'}</span>
+              <span>
+                {isSigningIn
+                  ? 'Authenticating...'
+                  : pendingInviteCode
+                  ? 'Sign in with Google to Join & Setup'
+                  : 'Sign in with Google'}
+              </span>
             </button>
           </div>
         </div>

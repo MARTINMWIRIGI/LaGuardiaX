@@ -51,6 +51,39 @@ interface NavigatorWithBattery extends Navigator {
   };
 }
 
+export function captureCurrentCoordinates(): Promise<{
+  latitude: number;
+  longitude: number;
+  accuracyMeters: number | null;
+} | null> {
+  return new Promise((resolve) => {
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      resolve(null);
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const lat = pos.coords.latitude;
+        const lng = pos.coords.longitude;
+        if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+          resolve(null);
+          return;
+        }
+        const acc = Number.isFinite(pos.coords.accuracy)
+          ? Math.max(0, Math.min(100000, Math.round(pos.coords.accuracy)))
+          : null;
+        resolve({
+          latitude: Number(lat.toFixed(6)),
+          longitude: Number(lng.toFixed(6)),
+          accuracyMeters: acc,
+        });
+      },
+      () => resolve(null),
+      { enableHighAccuracy: true, timeout: 6000, maximumAge: 30000 }
+    );
+  });
+}
+
 export async function readDeviceTelemetrySnapshot(): Promise<DeviceTelemetrySnapshot> {
   const nav = (typeof navigator !== 'undefined' ? navigator : undefined) as
     | NavigatorWithBattery
@@ -69,6 +102,19 @@ export async function readDeviceTelemetrySnapshot(): Promise<DeviceTelemetrySnap
     }
   } else if (nav && 'geolocation' in nav) {
     gpsEnabled = true;
+  }
+
+  let latitude: number | null = null;
+  let longitude: number | null = null;
+  let accuracyMeters: number | null = null;
+  if (locationPermissionGranted) {
+    const coords = await captureCurrentCoordinates();
+    if (coords) {
+      latitude = coords.latitude;
+      longitude = coords.longitude;
+      accuracyMeters = coords.accuracyMeters;
+      gpsEnabled = true;
+    }
   }
 
   let batteryPercent = 100;
@@ -97,6 +143,9 @@ export async function readDeviceTelemetrySnapshot(): Promise<DeviceTelemetrySnap
   return {
     locationPermissionGranted,
     gpsEnabled,
+    latitude,
+    longitude,
+    accuracyMeters,
     batteryPercent,
     charging,
     networkConnected,
@@ -104,16 +153,7 @@ export async function readDeviceTelemetrySnapshot(): Promise<DeviceTelemetrySnap
   };
 }
 
-export function requestBrowserGeolocationPermission(): Promise<boolean> {
-  return new Promise((resolve) => {
-    if (typeof navigator === 'undefined' || !navigator.geolocation) {
-      resolve(false);
-      return;
-    }
-    navigator.geolocation.getCurrentPosition(
-      () => resolve(true),
-      () => resolve(false),
-      { enableHighAccuracy: true, timeout: 6000 }
-    );
-  });
+export async function requestBrowserGeolocationPermission(): Promise<boolean> {
+  const coords = await captureCurrentCoordinates();
+  return coords !== null;
 }
