@@ -10,6 +10,7 @@ import {
 import { Timestamp } from 'firebase/firestore';
 import { Crosshair, Layers, LocateFixed, MapPin, Satellite } from 'lucide-react';
 import { formatFirestoreTimestamp } from '../types/guardian';
+import { FreeSatelliteMap } from './FreeSatelliteMap';
 
 export interface SatelliteMapPoint {
   id: string;
@@ -234,17 +235,17 @@ export const SatelliteLiveMap: React.FC<SatelliteLiveMapProps> = ({
 
   if (!mapsApiKey) {
     return (
-      <div
-        className={`w-full ${heightClass} rounded-xl bg-[#0A1628] border border-[#1E3A5F] flex flex-col items-center justify-center p-6 text-center space-y-2`}
-      >
-        <Satellite className="w-7 h-7 text-[#5393FF]" />
-        <p className="text-sm font-semibold text-white">
-          Google Maps API Key Not Configured
-        </p>
-        <p className="text-xs text-white/70 max-w-md">
-          Set <span className="font-mono text-[#93C5FD]">VITE_GOOGLE_MAPS_API_KEY</span> in your environment secrets to render the live satellite map.
-        </p>
-      </div>
+      <FreeSatelliteMap
+        mode={mode}
+        points={points}
+        selectedPointId={selectedPointId}
+        onSelectPoint={onSelectPoint}
+        heightClass={heightClass}
+        emptyTitle={emptyTitle}
+        emptyDescription={emptyDescription}
+        emptyActionLabel={emptyActionLabel}
+        onEmptyAction={onEmptyAction}
+      />
     );
   }
 
