@@ -19,8 +19,10 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
+import { distanceMetersBetween } from '../lib/deviceTelemetry';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
+  DeviceLocationRecord,
   DeviceTelemetrySnapshot,
   FamilyDevice,
   FamilyGroup,
@@ -30,6 +32,8 @@ import {
   SuperAdminRecord,
   UserProfile,
 } from '../types/guardian';
+
+const lastLocationSyncMsByDevice: Record<string, number> = {};
 
 export const BOOTSTRAPPED_SUPER_ADMIN_EMAIL = 'imperialenterprisekenya@gmail.com';
 
@@ -192,6 +196,74 @@ export function observeFamilyDevices(
     },
     (error) => handleFirestoreError(error, OperationType.LIST, path)
   );
+}
+
+export function observeOwnDeviceLocation(
+  uid: string,
+  deviceUniqueId: string,
+  onData: (location: DeviceLocationRecord | null) => void
+): Unsubscribe {
+  const path = 'deviceLocations';
+  const q = query(
+    collection(db, 'deviceLocations'),
+    where('ownerUid', '==', uid),
+    limit(10)
+  );
+  return onSnapshot(
+    q,
+    (querySnap) => {
+      const match =
+        querySnap.docs.find((d) => d.id === deviceUniqueId) ?? querySnap.docs[0] ?? null;
+      if (!match) {
+        onData(null);
+        return;
+      }
+      onData({
+        id: match.id,
+        ...(match.data() as Omit<DeviceLocationRecord, 'id'>),
+      });
+    },
+    (error) => handleFirestoreError(error, OperationType.LIST, path)
+  );
+}
+
+export function observeAllDeviceLocations(
+  onData: (locations: DeviceLocationRecord[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const path = 'deviceLocations';
+  const q = query(collection(db, 'deviceLocations'), limit(200));
+  return onSnapshot(
+    q,
+    (querySnap) => {
+      const list = querySnap.docs.map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<DeviceLocationRecord, 'id'>),
+      }));
+      onData(list);
+    },
+    (error) => {
+      if (onError) {
+        onError(error);
+      } else {
+        handleFirestoreError(error, OperationType.LIST, path);
+      }
+    }
+  );
+}
+
+async function deleteOwnLiveLocations(uid: string): Promise<void> {
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'deviceLocations'), where('ownerUid', '==', uid), limit(10))
+    );
+    if (snap.empty) return;
+    const batch = writeBatch(db);
+    snap.docs.forEach((d) => batch.delete(d.ref));
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, 'deviceLocations');
+  }
 }
 
 export async function createFamilyGroup(
@@ -434,6 +506,7 @@ export async function registerDevice(
   const memberUids = Array.from(new Set([...family.memberUids, uid]));
   const consentStatus: MonitoringConsentStatus = monitoringConsent ? 'CONSENTED' : 'PAUSED';
   const path = `families/${family.id}/devices/${deviceUniqueId}`;
+  const batteryPercent = Math.max(0, Math.min(100, Math.round(telemetry.batteryPercent)));
 
   const hasCoords =
     monitoringConsent &&
@@ -442,36 +515,51 @@ export async function registerDevice(
     Number.isFinite(telemetry.latitude) &&
     Number.isFinite(telemetry.longitude);
 
-  try {
-    await setDoc(doc(db, 'families', family.id, 'devices', deviceUniqueId), {
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'families', family.id, 'devices', deviceUniqueId), {
+    deviceUniqueId,
+    deviceName: cleanName,
+    ownerUid: uid,
+    ownerName: cleanOwnerName,
+    familyId: family.id,
+    memberUids,
+    monitoringEnabled: monitoringConsent,
+    monitoringConsentStatus: consentStatus,
+    locationPermissionGranted: telemetry.locationPermissionGranted,
+    gpsEnabled: telemetry.gpsEnabled,
+    batteryPercent,
+    charging: telemetry.charging,
+    networkConnected: telemetry.networkConnected,
+    networkType: telemetry.networkType,
+    fcmArchitectureStatus: 'READY_FOR_PHASE_2',
+    registeredAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  if (hasCoords) {
+    batch.set(doc(db, 'deviceLocations', deviceUniqueId), {
       deviceUniqueId,
       deviceName: cleanName,
       ownerUid: uid,
       ownerName: cleanOwnerName,
       familyId: family.id,
-      memberUids,
-      monitoringEnabled: monitoringConsent,
-      monitoringConsentStatus: consentStatus,
-      locationPermissionGranted: telemetry.locationPermissionGranted,
-      gpsEnabled: telemetry.gpsEnabled,
-      batteryPercent: Math.max(0, Math.min(100, Math.round(telemetry.batteryPercent))),
+      latitude: telemetry.latitude,
+      longitude: telemetry.longitude,
+      ...(telemetry.accuracyMeters !== null
+        ? { accuracyMeters: telemetry.accuracyMeters }
+        : {}),
+      batteryPercent,
       charging: telemetry.charging,
       networkConnected: telemetry.networkConnected,
       networkType: telemetry.networkType,
-      fcmArchitectureStatus: 'READY_FOR_PHASE_2',
-      ...(hasCoords
-        ? {
-            latitude: telemetry.latitude,
-            longitude: telemetry.longitude,
-            ...(telemetry.accuracyMeters !== null
-              ? { accuracyMeters: telemetry.accuracyMeters }
-              : {}),
-            locationCapturedAt: serverTimestamp(),
-          }
-        : {}),
-      registeredAt: serverTimestamp(),
+      monitoringEnabled: true,
       updatedAt: serverTimestamp(),
     });
+    lastLocationSyncMsByDevice[deviceUniqueId] = Date.now();
+  }
+
+  try {
+    await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
   }
@@ -481,11 +569,13 @@ export async function syncOwnDeviceAndMembership(
   family: FamilyGroup,
   device: FamilyDevice | null,
   myMember: FamilyMember | null,
-  telemetry: DeviceTelemetrySnapshot
+  telemetry: DeviceTelemetrySnapshot,
+  ownLocation: DeviceLocationRecord | null
 ): Promise<void> {
   const uid = auth.currentUser?.uid;
   if (!uid) return;
   const targetMembers = Array.from(new Set([...family.memberUids, uid]));
+  const batteryPercent = Math.max(0, Math.min(100, Math.round(telemetry.batteryPercent)));
 
   const batch = writeBatch(db);
   let hasWrites = false;
@@ -502,6 +592,41 @@ export async function syncOwnDeviceAndMembership(
   }
 
   if (device && device.ownerUid === uid) {
+    const hasLegacyCoordsOnDeviceDoc =
+      typeof device.latitude === 'number' || typeof device.longitude === 'number';
+
+    const deviceMetaChanged =
+      device.locationPermissionGranted !== telemetry.locationPermissionGranted ||
+      device.gpsEnabled !== telemetry.gpsEnabled ||
+      device.batteryPercent !== batteryPercent ||
+      device.charging !== telemetry.charging ||
+      device.networkConnected !== telemetry.networkConnected ||
+      device.networkType !== telemetry.networkType ||
+      hasLegacyCoordsOnDeviceDoc ||
+      JSON.stringify(device.memberUids) !== JSON.stringify(targetMembers);
+
+    if (deviceMetaChanged) {
+      batch.update(doc(db, 'families', family.id, 'devices', device.deviceUniqueId), {
+        memberUids: targetMembers,
+        locationPermissionGranted: telemetry.locationPermissionGranted,
+        gpsEnabled: telemetry.gpsEnabled,
+        batteryPercent,
+        charging: telemetry.charging,
+        networkConnected: telemetry.networkConnected,
+        networkType: telemetry.networkType,
+        ...(hasLegacyCoordsOnDeviceDoc
+          ? {
+              latitude: deleteField(),
+              longitude: deleteField(),
+              accuracyMeters: deleteField(),
+              locationCapturedAt: deleteField(),
+            }
+          : {}),
+        updatedAt: serverTimestamp(),
+      });
+      hasWrites = true;
+    }
+
     const canShareCoords =
       device.monitoringEnabled &&
       device.monitoringConsentStatus === 'CONSENTED' &&
@@ -510,43 +635,77 @@ export async function syncOwnDeviceAndMembership(
       Number.isFinite(telemetry.latitude) &&
       Number.isFinite(telemetry.longitude);
 
-    const coordsChanged =
-      canShareCoords &&
-      (device.latitude !== telemetry.latitude ||
-        device.longitude !== telemetry.longitude ||
-        (device.accuracyMeters ?? null) !== telemetry.accuracyMeters);
+    const locRef = doc(db, 'deviceLocations', device.deviceUniqueId);
 
-    const telemetryChanged =
-      device.locationPermissionGranted !== telemetry.locationPermissionGranted ||
-      device.gpsEnabled !== telemetry.gpsEnabled ||
-      device.batteryPercent !== telemetry.batteryPercent ||
-      device.charging !== telemetry.charging ||
-      device.networkConnected !== telemetry.networkConnected ||
-      device.networkType !== telemetry.networkType ||
-      coordsChanged ||
-      JSON.stringify(device.memberUids) !== JSON.stringify(targetMembers);
+    if (canShareCoords && telemetry.latitude !== null && telemetry.longitude !== null) {
+      const now = Date.now();
+      const lastSync = lastLocationSyncMsByDevice[device.deviceUniqueId] ?? 0;
+      const movedMeters = ownLocation
+        ? distanceMetersBetween(
+            ownLocation.latitude,
+            ownLocation.longitude,
+            telemetry.latitude,
+            telemetry.longitude
+          )
+        : Infinity;
+      const metaChanged =
+        !ownLocation ||
+        ownLocation.deviceName !== device.deviceName ||
+        ownLocation.ownerName !== device.ownerName ||
+        ownLocation.networkType !== telemetry.networkType ||
+        ownLocation.networkConnected !== telemetry.networkConnected ||
+        ownLocation.monitoringEnabled !== device.monitoringEnabled;
 
-    if (telemetryChanged) {
-      batch.update(doc(db, 'families', family.id, 'devices', device.deviceUniqueId), {
-        memberUids: targetMembers,
-        locationPermissionGranted: telemetry.locationPermissionGranted,
-        gpsEnabled: telemetry.gpsEnabled,
-        batteryPercent: Math.max(0, Math.min(100, Math.round(telemetry.batteryPercent))),
-        charging: telemetry.charging,
-        networkConnected: telemetry.networkConnected,
-        networkType: telemetry.networkType,
-        ...(coordsChanged
-          ? {
-              latitude: telemetry.latitude,
-              longitude: telemetry.longitude,
-              ...(telemetry.accuracyMeters !== null
-                ? { accuracyMeters: telemetry.accuracyMeters }
-                : { accuracyMeters: deleteField() }),
-              locationCapturedAt: serverTimestamp(),
-            }
-          : {}),
-        updatedAt: serverTimestamp(),
-      });
+      const shouldSyncLocation =
+        !ownLocation ||
+        movedMeters >= 12 ||
+        metaChanged ||
+        now - lastSync >= 15000;
+
+      if (shouldSyncLocation) {
+        if (!ownLocation) {
+          batch.set(locRef, {
+            deviceUniqueId: device.deviceUniqueId,
+            deviceName: device.deviceName,
+            ownerUid: uid,
+            ownerName: device.ownerName,
+            familyId: family.id,
+            latitude: telemetry.latitude,
+            longitude: telemetry.longitude,
+            ...(telemetry.accuracyMeters !== null
+              ? { accuracyMeters: telemetry.accuracyMeters }
+              : {}),
+            batteryPercent,
+            charging: telemetry.charging,
+            networkConnected: telemetry.networkConnected,
+            networkType: telemetry.networkType,
+            monitoringEnabled: true,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          batch.update(locRef, {
+            deviceName: device.deviceName,
+            ownerName: device.ownerName,
+            latitude: telemetry.latitude,
+            longitude: telemetry.longitude,
+            ...(telemetry.accuracyMeters !== null
+              ? { accuracyMeters: telemetry.accuracyMeters }
+              : ownLocation.accuracyMeters != null
+              ? { accuracyMeters: deleteField() }
+              : {}),
+            batteryPercent,
+            charging: telemetry.charging,
+            networkConnected: telemetry.networkConnected,
+            networkType: telemetry.networkType,
+            monitoringEnabled: true,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        lastLocationSyncMsByDevice[device.deviceUniqueId] = now;
+        hasWrites = true;
+      }
+    } else if (!device.monitoringEnabled && ownLocation) {
+      batch.delete(locRef);
       hasWrites = true;
     }
   }
@@ -569,7 +728,7 @@ export async function updateDeviceSettings(
     status: MonitoringConsentStatus;
   }
 ): Promise<void> {
-  requireUserId();
+  const uid = requireUserId();
   const path = `families/${familyId}/devices/${deviceUniqueId}`;
   const updates: Record<string, unknown> = {
     monitoringEnabled: options.monitoringEnabled,
@@ -581,6 +740,10 @@ export async function updateDeviceSettings(
     const clean = options.deviceName.trim().slice(0, 60);
     if (!clean) throw new Error('Device name cannot be empty.');
     updates.deviceName = clean;
+  }
+
+  if (!options.monitoringEnabled) {
+    await deleteOwnLiveLocations(uid);
   }
 
   try {
@@ -596,6 +759,10 @@ export async function updateLocationSharingConsent(
   consented: boolean
 ): Promise<void> {
   const uid = requireUserId();
+  if (!consented) {
+    await deleteOwnLiveLocations(uid);
+  }
+
   const batch = writeBatch(db);
 
   batch.update(doc(db, 'users', uid), {
@@ -639,6 +806,8 @@ export async function leaveFamilyGroup(
   if (family.ownerId === uid) {
     throw new Error('Family owner cannot leave without deleting the group.');
   }
+
+  await deleteOwnLiveLocations(uid);
 
   const batch = writeBatch(db);
   const familyRef = doc(db, 'families', family.id);
@@ -685,17 +854,20 @@ export async function checkIsSuperAdmin(user: User | null): Promise<boolean> {
 export async function fetchAllFleetData(): Promise<{
   families: FamilyGroup[];
   devices: FamilyDevice[];
+  deviceLocations: DeviceLocationRecord[];
   admins: SuperAdminRecord[];
 }> {
   requireUserId();
   let familiesSnap;
   let devicesSnap;
+  let locationsSnap;
   let adminsSnap;
 
   try {
-    [familiesSnap, devicesSnap, adminsSnap] = await Promise.all([
+    [familiesSnap, devicesSnap, locationsSnap, adminsSnap] = await Promise.all([
       getDocs(query(collection(db, 'families'), limit(100))),
       getDocs(query(collectionGroup(db, 'devices'), limit(200))),
+      getDocs(query(collection(db, 'deviceLocations'), limit(200))),
       getDocs(query(collection(db, 'admins'), limit(50))),
     ]);
   } catch (error) {
@@ -712,12 +884,17 @@ export async function fetchAllFleetData(): Promise<{
     ...(d.data() as Omit<FamilyDevice, 'id'>),
   }));
 
+  const deviceLocations: DeviceLocationRecord[] = locationsSnap.docs.map((d) => ({
+    id: d.id,
+    ...(d.data() as Omit<DeviceLocationRecord, 'id'>),
+  }));
+
   const admins: SuperAdminRecord[] = adminsSnap.docs.map((d) => ({
     id: d.id,
     ...(d.data() as Omit<SuperAdminRecord, 'id'>),
   }));
 
-  return { families, devices, admins };
+  return { families, devices, deviceLocations, admins };
 }
 
 export async function grantSuperAdmin(

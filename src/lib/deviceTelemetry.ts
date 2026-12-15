@@ -157,3 +157,59 @@ export async function requestBrowserGeolocationPermission(): Promise<boolean> {
   const coords = await captureCurrentCoordinates();
   return coords !== null;
 }
+
+export function distanceMetersBetween(
+  lat1: number,
+  lng1: number,
+  lat2: number,
+  lng2: number
+): number {
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const R = 6371000;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return R * c;
+}
+
+export function watchBrowserCoordinates(
+  onUpdate: (coords: {
+    latitude: number;
+    longitude: number;
+    accuracyMeters: number | null;
+  }) => void
+): () => void {
+  if (typeof navigator === 'undefined' || !navigator.geolocation) {
+    return () => {};
+  }
+  const watchId = navigator.geolocation.watchPosition(
+    (pos) => {
+      const lat = pos.coords.latitude;
+      const lng = pos.coords.longitude;
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+      const acc = Number.isFinite(pos.coords.accuracy)
+        ? Math.max(0, Math.min(100000, Math.round(pos.coords.accuracy)))
+        : null;
+      onUpdate({
+        latitude: Number(lat.toFixed(6)),
+        longitude: Number(lng.toFixed(6)),
+        accuracyMeters: acc,
+      });
+    },
+    () => {
+      // Permission denied or sensor unavailable; leave snapshot intact
+    },
+    { enableHighAccuracy: true, maximumAge: 10000, timeout: 15000 }
+  );
+
+  return () => {
+    try {
+      navigator.geolocation.clearWatch(watchId);
+    } catch {
+      // Ignore clearWatch errors
+    }
+  };
+}

@@ -92,6 +92,28 @@
       },
       "required": ["deviceUniqueId", "deviceName", "ownerUid", "ownerName", "familyId", "memberUids", "monitoringEnabled", "monitoringConsentStatus", "locationPermissionGranted", "gpsEnabled", "batteryPercent", "charging", "networkConnected", "networkType", "fcmArchitectureStatus", "registeredAt", "updatedAt"]
     },
+    "DeviceLocation": {
+      "title": "DeviceLocation",
+      "description": "Live WGS84 GPS coordinates isolated so each family member reads only their own device while Super Admins track all devices.",
+      "type": "object",
+      "properties": {
+        "deviceUniqueId": { "type": "string", "description": "Unique persistent device identifier matching the document ID." },
+        "deviceName": { "type": "string", "description": "User-facing device model/name." },
+        "ownerUid": { "type": "string", "description": "UID of the device owner." },
+        "ownerName": { "type": "string", "description": "Display name of the device owner." },
+        "familyId": { "type": "string", "description": "Parent family group ID." },
+        "latitude": { "type": "number", "description": "Latest WGS84 latitude." },
+        "longitude": { "type": "number", "description": "Latest WGS84 longitude." },
+        "accuracyMeters": { "type": "integer", "description": "Optional GPS horizontal accuracy radius in meters." },
+        "batteryPercent": { "type": "integer", "description": "Live device battery level (0-100)." },
+        "charging": { "type": "boolean", "description": "Whether device is currently charging." },
+        "networkConnected": { "type": "boolean", "description": "Whether device has active internet connectivity." },
+        "networkType": { "type": "string", "enum": ["WIFI", "CELLULAR", "ETHERNET", "NONE"], "description": "Active network transport type." },
+        "monitoringEnabled": { "type": "boolean", "description": "Whether device safety monitoring is currently active." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of latest live GPS update." }
+      },
+      "required": ["deviceUniqueId", "deviceName", "ownerUid", "ownerName", "familyId", "latitude", "longitude", "batteryPercent", "charging", "networkConnected", "networkType", "monitoringEnabled", "updatedAt"]
+    },
     "SuperAdmin": {
       "title": "SuperAdmin",
       "description": "Delegated Super Admin record granting read access to global fleet device locations and admin console management.",
@@ -130,7 +152,11 @@
     },
     "/families/{familyId}/devices/{deviceId}": {
       "schema": { "$ref": "#/entities/FamilyDevice" },
-      "description": "Registered family devices, live status telemetry, and GPS coordinates visible to group members and Super Admins."
+      "description": "Registered family devices and non-coordinate readiness telemetry visible to group members and Super Admins."
+    },
+    "/deviceLocations/{deviceId}": {
+      "schema": { "$ref": "#/entities/DeviceLocation" },
+      "description": "Isolated live GPS coordinates readable strictly by the device owner (own location) and Super Admins (all devices)."
     }
   }
 }

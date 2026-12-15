@@ -110,6 +110,22 @@ service cloud.firestore {
              (!('locationCapturedAt' in data) || (data.locationCapturedAt is timestamp && data.locationCapturedAt <= request.time));
     }
 
+    function isValidDeviceLocation(data) {
+      return isValidId(data.deviceUniqueId) &&
+             data.deviceName is string && data.deviceName.size() >= 1 && data.deviceName.size() <= 60 &&
+             isValidId(data.ownerUid) &&
+             data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 80 &&
+             isValidId(data.familyId) &&
+             data.latitude is number && data.latitude >= -90 && data.latitude <= 90 &&
+             data.longitude is number && data.longitude >= -180 && data.longitude <= 180 &&
+             (!('accuracyMeters' in data) || (data.accuracyMeters is int && data.accuracyMeters >= 0 && data.accuracyMeters <= 100000)) &&
+             data.batteryPercent is int && data.batteryPercent >= 0 && data.batteryPercent <= 100 &&
+             data.charging is bool &&
+             data.networkConnected is bool &&
+             data.networkType in ['WIFI', 'CELLULAR', 'ETHERNET', 'NONE'] &&
+             data.monitoringEnabled is bool;
+    }
+
     // 1. User Profiles (PII isolated strictly to account owner)
     match /users/{userId} {
       allow get, list: if isSignedIn() && request.auth.uid == userId;
@@ -258,7 +274,7 @@ service cloud.firestore {
                           get(/databases/$(database)/documents/families/$(familyId)).data.ownerId == request.auth.uid);
       }
 
-      // 5. Registered Family Devices & Live Telemetry / GPS Subcollection
+      // 5. Registered Family Devices & Non-Coordinate Telemetry Subcollection
       match /devices/{deviceId} {
         allow get: if isSignedIn() && isValidId(familyId) && isValidId(deviceId) && (request.auth.uid in existing().memberUids || isSuperAdmin());
         allow list: if isSignedIn() && isValidId(familyId) && (request.auth.uid in existing().memberUids || isSuperAdmin());
@@ -270,7 +286,7 @@ service cloud.firestore {
                          incoming().ownerUid == request.auth.uid &&
                          incoming().familyId == familyId &&
                          incoming().keys().hasAll(['deviceUniqueId', 'deviceName', 'ownerUid', 'ownerName', 'familyId', 'memberUids', 'monitoringEnabled', 'monitoringConsentStatus', 'locationPermissionGranted', 'gpsEnabled', 'batteryPercent', 'charging', 'networkConnected', 'networkType', 'fcmArchitectureStatus', 'registeredAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['deviceUniqueId', 'deviceName', 'ownerUid', 'ownerName', 'familyId', 'memberUids', 'monitoringEnabled', 'monitoringConsentStatus', 'locationPermissionGranted', 'gpsEnabled', 'batteryPercent', 'charging', 'networkConnected', 'networkType', 'fcmArchitectureStatus', 'latitude', 'longitude', 'accuracyMeters', 'locationCapturedAt', 'registeredAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['deviceUniqueId', 'deviceName', 'ownerUid', 'ownerName', 'familyId', 'memberUids', 'monitoringEnabled', 'monitoringConsentStatus', 'locationPermissionGranted', 'gpsEnabled', 'batteryPercent', 'charging', 'networkConnected', 'networkType', 'fcmArchitectureStatus', 'registeredAt', 'updatedAt']) &&
                          incoming().registeredAt is timestamp && incoming().registeredAt <= request.time &&
                          incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
                          isValidFamilyDevice(incoming()) &&
@@ -305,12 +321,51 @@ service cloud.firestore {
       }
     }
 
-    // 6. Collection-Group Read for Super Admin Fleet Device & Location Dashboard
+    // 6. Isolated Live Device Locations (Owner-only self-view + Super Admin fleet tracking)
+    match /deviceLocations/{deviceId} {
+      allow get: if isSignedIn() && isValidId(deviceId) && (existing().ownerUid == request.auth.uid || isSuperAdmin());
+      allow list: if isSuperAdmin() || (isSignedIn() && existing().ownerUid == request.auth.uid);
+
+      allow create: if isSignedIn() &&
+                       isValidId(deviceId) &&
+                       incoming().deviceUniqueId == deviceId &&
+                       incoming().ownerUid == request.auth.uid &&
+                       incoming().keys().hasAll(['deviceUniqueId', 'deviceName', 'ownerUid', 'ownerName', 'familyId', 'latitude', 'longitude', 'batteryPercent', 'charging', 'networkConnected', 'networkType', 'monitoringEnabled', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['deviceUniqueId', 'deviceName', 'ownerUid', 'ownerName', 'familyId', 'latitude', 'longitude', 'accuracyMeters', 'batteryPercent', 'charging', 'networkConnected', 'networkType', 'monitoringEnabled', 'updatedAt']) &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       isValidDeviceLocation(incoming()) &&
+                       existsAfter(/databases/$(database)/documents/families/$(incoming().familyId)/devices/$(deviceId)) &&
+                       getAfter(/databases/$(database)/documents/families/$(incoming().familyId)/devices/$(deviceId)).data.ownerUid == request.auth.uid &&
+                       getAfter(/databases/$(database)/documents/families/$(incoming().familyId)/devices/$(deviceId)).data.monitoringEnabled == true;
+
+      allow update: if isSignedIn() &&
+                       isValidId(deviceId) &&
+                       existing().ownerUid == request.auth.uid &&
+                       isValidDeviceLocation(incoming()) &&
+                       incoming().deviceUniqueId == existing().deviceUniqueId &&
+                       incoming().ownerUid == existing().ownerUid &&
+                       incoming().familyId == existing().familyId &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'deviceName', 'ownerName', 'latitude', 'longitude', 'accuracyMeters',
+                         'batteryPercent', 'charging', 'networkConnected', 'networkType',
+                         'monitoringEnabled', 'updatedAt'
+                       ]) &&
+                       exists(/databases/$(database)/documents/families/$(existing().familyId)/devices/$(deviceId)) &&
+                       get(/databases/$(database)/documents/families/$(existing().familyId)/devices/$(deviceId)).data.ownerUid == request.auth.uid &&
+                       get(/databases/$(database)/documents/families/$(existing().familyId)/devices/$(deviceId)).data.monitoringEnabled == true;
+
+      allow delete: if isSignedIn() &&
+                       isValidId(deviceId) &&
+                       (existing().ownerUid == request.auth.uid || isSuperAdmin());
+    }
+
+    // 7. Collection-Group Read for Super Admin Fleet Device Dashboard
     match /{path=**}/devices/{deviceId} {
       allow get, list: if isSuperAdmin();
     }
 
-    // 7. Family Invitations (direct get by secret code only; list blocked)
+    // 8. Family Invitations (direct get by secret code only; list blocked)
     match /familyInvites/{inviteCode} {
       allow get: if isSignedIn() && isValidInviteCode(inviteCode);
       allow list: if false;

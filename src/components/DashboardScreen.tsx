@@ -1,13 +1,14 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Battery,
   BatteryCharging,
   CheckCircle2,
-  ExternalLink,
   LocateFixed,
   LocateOff,
+  Lock,
   MapPin,
   RefreshCw,
+  Satellite,
   Share2,
   Shield,
   Smartphone,
@@ -16,13 +17,19 @@ import {
   WifiOff,
 } from 'lucide-react';
 import { requestBrowserGeolocationPermission } from '../lib/deviceTelemetry';
-import { DeviceTelemetrySnapshot, GuardianDashboardData } from '../types/guardian';
+import {
+  DeviceLocationRecord,
+  DeviceTelemetrySnapshot,
+  GuardianDashboardData,
+} from '../types/guardian';
 import { DeviceRegistrationDialog } from './GuardianComponents';
+import { SatelliteLiveMap, SatelliteMapPoint } from './SatelliteLiveMap';
 import { EmergencySosPanicCard, SosWorkflowSimulationDialog } from './SosSimulationComponents';
 
 interface DashboardScreenProps {
   data: GuardianDashboardData;
   telemetry: DeviceTelemetrySnapshot;
+  ownLocation: DeviceLocationRecord | null;
   isBusy: boolean;
   onRefreshTelemetry: () => void;
   onNavigateToFamily: () => void;
@@ -34,6 +41,7 @@ interface DashboardScreenProps {
 export const DashboardScreen: React.FC<DashboardScreenProps> = ({
   data,
   telemetry,
+  ownLocation,
   isBusy,
   onRefreshTelemetry,
   onNavigateToFamily,
@@ -48,6 +56,40 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
 
   const isRegistered = data.currentDevice !== null;
   const isMonitoringActive = data.currentDevice?.monitoringEnabled === true;
+
+  const selfMapPoints: SatelliteMapPoint[] = useMemo(() => {
+    const lat = telemetry.latitude ?? ownLocation?.latitude ?? null;
+    const lng = telemetry.longitude ?? ownLocation?.longitude ?? null;
+    if (lat === null || lng === null || !Number.isFinite(lat) || !Number.isFinite(lng)) {
+      return [];
+    }
+    return [
+      {
+        id: data.localDeviceId,
+        deviceName: data.currentDevice?.deviceName ?? data.defaultDeviceName,
+        ownerName: data.userProfile?.displayName ?? 'You',
+        familyName: data.familyGroup?.familyName,
+        latitude: lat,
+        longitude: lng,
+        accuracyMeters: telemetry.accuracyMeters ?? ownLocation?.accuracyMeters ?? null,
+        batteryPercent: telemetry.batteryPercent,
+        charging: telemetry.charging,
+        networkConnected: telemetry.networkConnected,
+        networkType: telemetry.networkType,
+        monitoringEnabled: data.currentDevice ? data.currentDevice.monitoringEnabled : true,
+        updatedAt: ownLocation?.updatedAt ?? null,
+        isSelf: true,
+      },
+    ];
+  }, [
+    telemetry,
+    ownLocation,
+    data.localDeviceId,
+    data.currentDevice,
+    data.defaultDeviceName,
+    data.userProfile?.displayName,
+    data.familyGroup?.familyName,
+  ]);
 
   const handleGrantLocationPermission = async () => {
     await requestBrowserGeolocationPermission();
@@ -319,6 +361,47 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
         </section>
       ) : null}
 
+      {/* 3B. Member Private Live Satellite Location Map */}
+      <section className="rounded-2xl bg-[#10223D] border border-[#1E3A5F] p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-xl bg-[#2979FF]/20 text-[#5393FF] flex items-center justify-center shrink-0">
+              <Satellite className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="font-display text-base font-bold text-white">
+                My Live Location (Satellite)
+              </h2>
+              <p className="text-xs text-white/75 mt-0.5">
+                {selfMapPoints.length > 0
+                  ? `${selfMapPoints[0].latitude.toFixed(5)}, ${selfMapPoints[0].longitude.toFixed(5)}${
+                      typeof selfMapPoints[0].accuracyMeters === 'number'
+                        ? ` · ±${selfMapPoints[0].accuracyMeters}m accuracy`
+                        : ''
+                    }`
+                  : 'Enable browser GPS permission to view your live position on satellite imagery.'}
+              </p>
+            </div>
+          </div>
+
+          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0A1628] border border-[#1E3A5F] text-[11px] font-semibold text-[#93C5FD] shrink-0 self-start sm:self-center">
+            <Lock className="w-3.5 h-3.5" />
+            Private to You &amp; Super Admin
+          </span>
+        </div>
+
+        <SatelliteLiveMap
+          mode="self"
+          points={selfMapPoints}
+          selectedPointId={data.localDeviceId}
+          heightClass="h-[320px] sm:h-[360px]"
+          emptyTitle="Your GPS fix is not active yet"
+          emptyDescription="Grant browser location permission to view your live position on Google Satellite imagery."
+          emptyActionLabel="Enable GPS for Satellite View"
+          onEmptyAction={() => void handleGrantLocationPermission()}
+        />
+      </section>
+
       {/* 4. 6 Telemetry Status Cards */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {statusCards.map((card) => {
@@ -489,24 +572,6 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
                         {device.networkConnected ? device.networkType : 'Offline'}
                       </span>
                     </div>
-
-                    {typeof device.latitude === 'number' && typeof device.longitude === 'number' && (
-                      <div className="pt-2 border-t border-[#E2E8F0] flex items-center justify-between gap-3 text-xs">
-                        <span className="font-mono tabular-nums text-[#334155]">
-                          {device.latitude.toFixed(5)}, {device.longitude.toFixed(5)}
-                          {typeof device.accuracyMeters === 'number' ? ` (±${device.accuracyMeters}m)` : ''}
-                        </span>
-                        <a
-                          href={`https://www.google.com/maps?q=${device.latitude},${device.longitude}`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 font-semibold text-[#2979FF] hover:text-[#1E63D6] whitespace-nowrap shrink-0"
-                        >
-                          Map
-                          <ExternalLink className="w-3.5 h-3.5" />
-                        </a>
-                      </div>
-                    )}
                   </div>
                 );
               })}

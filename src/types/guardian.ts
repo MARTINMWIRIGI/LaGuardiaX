@@ -77,6 +77,24 @@ export interface FamilyDevice {
   updatedAt?: Timestamp | null;
 }
 
+export interface DeviceLocationRecord {
+  id: string;
+  deviceUniqueId: string;
+  deviceName: string;
+  ownerUid: string;
+  ownerName: string;
+  familyId: string;
+  latitude: number;
+  longitude: number;
+  accuracyMeters?: number | null;
+  batteryPercent: number;
+  charging: boolean;
+  networkConnected: boolean;
+  networkType: NetworkTransportType;
+  monitoringEnabled: boolean;
+  updatedAt?: Timestamp | null;
+}
+
 export interface SuperAdminRecord {
   id: string;
   userId: string;

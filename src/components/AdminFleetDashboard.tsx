@@ -6,8 +6,8 @@ import {
   Download,
   ExternalLink,
   KeyRound,
-  MapPin,
   RefreshCw,
+  Satellite,
   Search,
   ShieldCheck,
   Trash2,
@@ -17,14 +17,17 @@ import {
   BOOTSTRAPPED_SUPER_ADMIN_EMAIL,
   fetchAllFleetData,
   grantSuperAdmin,
+  observeAllDeviceLocations,
   revokeSuperAdmin,
 } from '../services/guardianService';
 import {
+  DeviceLocationRecord,
   FamilyDevice,
   FamilyGroup,
   formatFirestoreTimestamp,
   SuperAdminRecord,
 } from '../types/guardian';
+import { SatelliteLiveMap, SatelliteMapPoint } from './SatelliteLiveMap';
 
 interface AdminFleetDashboardProps {
   firebaseUser: User;
@@ -33,15 +36,12 @@ interface AdminFleetDashboardProps {
 
 type FleetFilter = 'all' | 'gps' | 'active' | 'paused';
 
-function hasValidCoords(
-  device: FamilyDevice
-): device is FamilyDevice & { latitude: number; longitude: number } {
-  return (
-    typeof device.latitude === 'number' &&
-    typeof device.longitude === 'number' &&
-    Number.isFinite(device.latitude) &&
-    Number.isFinite(device.longitude)
-  );
+interface FleetDeviceWithCoords {
+  device: FamilyDevice;
+  latitude: number | null;
+  longitude: number | null;
+  accuracyMeters: number | null;
+  locationUpdatedAt: DeviceLocationRecord['updatedAt'] | FamilyDevice['updatedAt'];
 }
 
 export const AdminFleetDashboard: React.FC<AdminFleetDashboardProps> = ({
@@ -50,6 +50,7 @@ export const AdminFleetDashboard: React.FC<AdminFleetDashboardProps> = ({
 }) => {
   const [families, setFamilies] = useState<FamilyGroup[]>([]);
   const [devices, setDevices] = useState<FamilyDevice[]>([]);
+  const [liveLocations, setLiveLocations] = useState<DeviceLocationRecord[]>([]);
   const [admins, setAdmins] = useState<SuperAdminRecord[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -70,6 +71,7 @@ export const AdminFleetDashboard: React.FC<AdminFleetDashboardProps> = ({
       const result = await fetchAllFleetData();
       setFamilies(result.families);
       setDevices(result.devices);
+      setLiveLocations(result.deviceLocations);
       setAdmins(result.admins);
     } catch (err) {
       const msg =
@@ -82,32 +84,126 @@ export const AdminFleetDashboard: React.FC<AdminFleetDashboardProps> = ({
 
   useEffect(() => {
     void loadFleet();
+    const unsub = observeAllDeviceLocations(
+      (locs) => setLiveLocations(locs),
+      (err) => setLoadError(err.message)
+    );
+    return () => unsub();
   }, [loadFleet]);
 
-  const familyNameById = useMemo(() => {
-    const map = new Map<string, FamilyGroup>();
+  const familyById = useMemo(() => {
+    const dict: Record<string, FamilyGroup> = {};
     for (const fam of families) {
-      map.set(fam.id, fam);
+      dict[fam.id] = fam;
     }
-    return map;
+    return dict;
   }, [families]);
 
-  const pinnedDevices = useMemo(() => devices.filter(hasValidCoords), [devices]);
+  const locationByDeviceId = useMemo(() => {
+    const dict: Record<string, DeviceLocationRecord> = {};
+    for (const loc of liveLocations) {
+      dict[loc.deviceUniqueId] = loc;
+    }
+    return dict;
+  }, [liveLocations]);
+
+  const mergedFleetDevices: FleetDeviceWithCoords[] = useMemo(() => {
+    const seen: Record<string, boolean> = {};
+    const list: FleetDeviceWithCoords[] = devices.map((device) => {
+      seen[device.deviceUniqueId] = true;
+      const loc = locationByDeviceId[device.deviceUniqueId];
+      const lat =
+        loc && Number.isFinite(loc.latitude)
+          ? loc.latitude
+          : typeof device.latitude === 'number' && Number.isFinite(device.latitude)
+          ? device.latitude
+          : null;
+      const lng =
+        loc && Number.isFinite(loc.longitude)
+          ? loc.longitude
+          : typeof device.longitude === 'number' && Number.isFinite(device.longitude)
+          ? device.longitude
+          : null;
+      return {
+        device,
+        latitude: lat,
+        longitude: lng,
+        accuracyMeters: loc?.accuracyMeters ?? device.accuracyMeters ?? null,
+        locationUpdatedAt: loc?.updatedAt ?? device.updatedAt,
+      };
+    });
+
+    for (const loc of liveLocations) {
+      if (!seen[loc.deviceUniqueId]) {
+        list.push({
+          device: {
+            id: loc.deviceUniqueId,
+            deviceUniqueId: loc.deviceUniqueId,
+            deviceName: loc.deviceName,
+            ownerUid: loc.ownerUid,
+            ownerName: loc.ownerName,
+            familyId: loc.familyId,
+            memberUids: [loc.ownerUid],
+            monitoringEnabled: loc.monitoringEnabled,
+            monitoringConsentStatus: loc.monitoringEnabled ? 'CONSENTED' : 'PAUSED',
+            locationPermissionGranted: true,
+            gpsEnabled: true,
+            batteryPercent: loc.batteryPercent,
+            charging: loc.charging,
+            networkConnected: loc.networkConnected,
+            networkType: loc.networkType,
+            fcmArchitectureStatus: 'READY_FOR_PHASE_2',
+            updatedAt: loc.updatedAt,
+          },
+          latitude: loc.latitude,
+          longitude: loc.longitude,
+          accuracyMeters: loc.accuracyMeters ?? null,
+          locationUpdatedAt: loc.updatedAt,
+        });
+      }
+    }
+
+    return list;
+  }, [devices, liveLocations, locationByDeviceId]);
+
+  const pinnedMapPoints: SatelliteMapPoint[] = useMemo(() => {
+    return mergedFleetDevices
+      .filter(
+        (item): item is FleetDeviceWithCoords & { latitude: number; longitude: number } =>
+          item.latitude !== null && item.longitude !== null
+      )
+      .map((item) => ({
+        id: item.device.deviceUniqueId,
+        deviceName: item.device.deviceName,
+        ownerName: item.device.ownerName,
+        familyName: familyById[item.device.familyId]?.familyName ?? item.device.familyId,
+        latitude: item.latitude,
+        longitude: item.longitude,
+        accuracyMeters: item.accuracyMeters,
+        batteryPercent: item.device.batteryPercent,
+        charging: item.device.charging,
+        networkConnected: item.device.networkConnected,
+        networkType: item.device.networkType,
+        monitoringEnabled: item.device.monitoringEnabled,
+        updatedAt: item.locationUpdatedAt,
+        isSelf: item.device.ownerUid === firebaseUser.uid,
+      }));
+  }, [mergedFleetDevices, familyById, firebaseUser.uid]);
 
   const filteredDevices = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return devices.filter((device) => {
-      if (filter === 'gps' && !hasValidCoords(device)) return false;
+    return mergedFleetDevices.filter((item) => {
+      const { device, latitude, longitude } = item;
+      const hasCoords = latitude !== null && longitude !== null;
+      if (filter === 'gps' && !hasCoords) return false;
       if (filter === 'active' && !device.monitoringEnabled) return false;
       if (filter === 'paused' && device.monitoringEnabled && device.networkConnected) {
         return false;
       }
 
       if (!q) return true;
-      const famName = familyNameById.get(device.familyId)?.familyName ?? '';
-      const coordStr = hasValidCoords(device)
-        ? `${device.latitude.toFixed(5)}, ${device.longitude.toFixed(5)}`
-        : '';
+      const famName = familyById[device.familyId]?.familyName ?? '';
+      const coordStr = hasCoords ? `${latitude.toFixed(5)}, ${longitude.toFixed(5)}` : '';
       return (
         device.deviceName.toLowerCase().includes(q) ||
         device.deviceUniqueId.toLowerCase().includes(q) ||
@@ -116,51 +212,21 @@ export const AdminFleetDashboard: React.FC<AdminFleetDashboardProps> = ({
         coordStr.includes(q)
       );
     });
-  }, [devices, filter, searchQuery, familyNameById]);
+  }, [mergedFleetDevices, filter, searchQuery, familyById]);
 
-  const selectedDevice = useMemo(() => {
+  const selectedEntry = useMemo(() => {
     if (selectedDeviceId) {
-      const found = devices.find((d) => d.deviceUniqueId === selectedDeviceId);
+      const found = mergedFleetDevices.find(
+        (item) => item.device.deviceUniqueId === selectedDeviceId
+      );
       if (found) return found;
     }
-    return pinnedDevices[0] ?? devices[0] ?? null;
-  }, [devices, pinnedDevices, selectedDeviceId]);
-
-  const plotProjection = useMemo(() => {
-    if (pinnedDevices.length === 0) return null;
-    const lats = pinnedDevices.map((d) => d.latitude);
-    const lngs = pinnedDevices.map((d) => d.longitude);
-    const minLat = Math.min(...lats);
-    const maxLat = Math.max(...lats);
-    const minLng = Math.min(...lngs);
-    const maxLng = Math.max(...lngs);
-
-    const latSpan = Math.max(0.02, maxLat - minLat);
-    const lngSpan = Math.max(0.02, maxLng - minLng);
-    const padLat = latSpan * 0.25;
-    const padLng = lngSpan * 0.25;
-
-    const boundMinLat = minLat - padLat;
-    const boundMaxLat = maxLat + padLat;
-    const boundMinLng = minLng - padLng;
-    const boundMaxLng = maxLng + padLng;
-
-    const points = pinnedDevices.map((device) => {
-      const x =
-        ((device.longitude - boundMinLng) / (boundMaxLng - boundMinLng)) * 520 + 40;
-      const y =
-        280 - ((device.latitude - boundMinLat) / (boundMaxLat - boundMinLat)) * 220;
-      return { device, x, y };
-    });
-
-    return {
-      points,
-      boundMinLat,
-      boundMaxLat,
-      boundMinLng,
-      boundMaxLng,
-    };
-  }, [pinnedDevices]);
+    return (
+      mergedFleetDevices.find((item) => item.latitude !== null && item.longitude !== null) ??
+      mergedFleetDevices[0] ??
+      null
+    );
+  }, [mergedFleetDevices, selectedDeviceId]);
 
   const handleCopyUid = async () => {
     try {
@@ -221,18 +287,18 @@ export const AdminFleetDashboard: React.FC<AdminFleetDashboardProps> = ({
       'Network',
       'Last Sync',
     ];
-    const rows = filteredDevices.map((d) => [
-      `"${d.deviceName.replace(/"/g, '""')}"`,
-      d.deviceUniqueId,
-      `"${(familyNameById.get(d.familyId)?.familyName ?? d.familyId).replace(/"/g, '""')}"`,
-      `"${d.ownerName.replace(/"/g, '""')}"`,
-      d.monitoringEnabled ? 'Active' : d.monitoringConsentStatus,
-      hasValidCoords(d) ? d.latitude.toFixed(6) : '',
-      hasValidCoords(d) ? d.longitude.toFixed(6) : '',
-      typeof d.accuracyMeters === 'number' ? String(d.accuracyMeters) : '',
-      String(d.batteryPercent),
-      d.networkConnected ? d.networkType : 'Offline',
-      `"${formatFirestoreTimestamp(d.updatedAt).replace(/"/g, '""')}"`,
+    const rows = filteredDevices.map(({ device, latitude, longitude, accuracyMeters, locationUpdatedAt }) => [
+      `"${device.deviceName.replace(/"/g, '""')}"`,
+      device.deviceUniqueId,
+      `"${(familyById[device.familyId]?.familyName ?? device.familyId).replace(/"/g, '""')}"`,
+      `"${device.ownerName.replace(/"/g, '""')}"`,
+      device.monitoringEnabled ? 'Active' : device.monitoringConsentStatus,
+      latitude !== null ? latitude.toFixed(6) : '',
+      longitude !== null ? longitude.toFixed(6) : '',
+      typeof accuracyMeters === 'number' ? String(accuracyMeters) : '',
+      String(device.batteryPercent),
+      device.networkConnected ? device.networkType : 'Offline',
+      `"${formatFirestoreTimestamp(locationUpdatedAt).replace(/"/g, '""')}"`,
     ]);
     const csv = [header.join(','), ...rows.map((r) => r.join(','))].join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
@@ -244,7 +310,9 @@ export const AdminFleetDashboard: React.FC<AdminFleetDashboardProps> = ({
     URL.revokeObjectURL(url);
   };
 
-  const activeMonitoringCount = devices.filter((d) => d.monitoringEnabled).length;
+  const activeMonitoringCount = mergedFleetDevices.filter(
+    (item) => item.device.monitoringEnabled
+  ).length;
 
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 py-6 space-y-6">
@@ -297,13 +365,13 @@ export const AdminFleetDashboard: React.FC<AdminFleetDashboardProps> = ({
         <div className="rounded-2xl bg-white text-[#0B162C] border border-[#D5E1F0] p-4 space-y-1">
           <p className="text-xs font-semibold text-[#475569]">Registered Devices</p>
           <p className="font-mono text-2xl font-bold tabular-nums text-[#0B162C]">
-            {devices.length}
+            {mergedFleetDevices.length}
           </p>
         </div>
         <div className="rounded-2xl bg-white text-[#0B162C] border border-[#D5E1F0] p-4 space-y-1">
           <p className="text-xs font-semibold text-[#475569]">Live GPS Coordinates</p>
           <p className="font-mono text-2xl font-bold tabular-nums text-[#2979FF]">
-            {pinnedDevices.length}
+            {pinnedMapPoints.length}
           </p>
         </div>
         <div className="rounded-2xl bg-white text-[#0B162C] border border-[#D5E1F0] p-4 space-y-1">
@@ -320,117 +388,39 @@ export const AdminFleetDashboard: React.FC<AdminFleetDashboardProps> = ({
         </div>
       </section>
 
-      {/* Coordinate Radar Plot + Selected Device Inspector */}
+      {/* Real-Time Satellite Fleet Map + Selected Device Inspector */}
       <section className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-stretch">
         <div className="lg:col-span-2 rounded-2xl bg-[#10223D] border border-[#1E3A5F] p-5 flex flex-col justify-between gap-4">
           <div className="flex items-center justify-between gap-3">
-            <div>
-              <h2 className="font-display text-base font-bold text-white">
-                Device Coordinate Plot
-              </h2>
-              <p className="text-xs text-white/70 mt-0.5">
-                Relative geographic plot of consented devices with active GPS coordinates.
-              </p>
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-xl bg-[#2979FF]/20 text-[#5393FF] flex items-center justify-center shrink-0">
+                <Satellite className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="font-display text-base font-bold text-white">
+                  Live Satellite Fleet Map
+                </h2>
+                <p className="text-xs text-white/70 mt-0.5">
+                  Super Admin real-time satellite tracking across all consented family devices.
+                </p>
+              </div>
             </div>
-            <span className="font-mono text-xs tabular-nums text-[#5393FF]">
-              {pinnedDevices.length} Pinned
+            <span className="font-mono text-xs tabular-nums text-[#5393FF] shrink-0">
+              {pinnedMapPoints.length} Live
             </span>
           </div>
 
-          {plotProjection ? (
-            <div className="w-full rounded-xl bg-[#0A1628] border border-[#1E3A5F] overflow-hidden">
-              <svg
-                viewBox="0 0 600 320"
-                className="w-full h-64 sm:h-72 block"
-                role="img"
-                aria-label="Geographic scatter plot of tracked GuardianX devices"
-              >
-                {/* Gridlines */}
-                {[60, 120, 180, 240].map((y) => (
-                  <line
-                    key={`h-${y}`}
-                    x1="40"
-                    y1={y}
-                    x2="560"
-                    y2={y}
-                    stroke="#1E3A5F"
-                    strokeWidth="1"
-                    strokeDasharray="3 4"
-                  />
-                ))}
-                {[120, 220, 320, 420, 520].map((x) => (
-                  <line
-                    key={`v-${x}`}
-                    x1={x}
-                    y1="30"
-                    x2={x}
-                    y2="290"
-                    stroke="#1E3A5F"
-                    strokeWidth="1"
-                    strokeDasharray="3 4"
-                  />
-                ))}
-
-                {/* Coordinate Bounds Labels */}
-                <text x="44" y="22" fill="#94A3B8" fontSize="10" fontFamily="monospace">
-                  Lat {plotProjection.boundMaxLat.toFixed(4)}
-                </text>
-                <text x="44" y="308" fill="#94A3B8" fontSize="10" fontFamily="monospace">
-                  Lat {plotProjection.boundMinLat.toFixed(4)} · Lng {plotProjection.boundMinLng.toFixed(4)} → {plotProjection.boundMaxLng.toFixed(4)}
-                </text>
-
-                {plotProjection.points.map(({ device, x, y }) => {
-                  const isSelected = selectedDevice?.deviceUniqueId === device.deviceUniqueId;
-                  const pinColor = device.monitoringEnabled ? '#10B981' : '#F59E0B';
-                  return (
-                    <g
-                      key={device.deviceUniqueId}
-                      className="cursor-pointer"
-                      onClick={() => setSelectedDeviceId(device.deviceUniqueId)}
-                    >
-                      {isSelected && (
-                        <circle
-                          cx={x}
-                          cy={y}
-                          r="16"
-                          fill="none"
-                          stroke="#5393FF"
-                          strokeWidth="2"
-                        />
-                      )}
-                      <circle
-                        cx={x}
-                        cy={y}
-                        r={isSelected ? 8 : 6}
-                        fill={pinColor}
-                        stroke="#FFFFFF"
-                        strokeWidth="2"
-                      />
-                      <text
-                        x={x + 11}
-                        y={y + 4}
-                        fill="#FFFFFF"
-                        fontSize="11"
-                        fontWeight={isSelected ? '700' : '500'}
-                      >
-                        {device.deviceName.slice(0, 20)}
-                      </text>
-                    </g>
-                  );
-                })}
-              </svg>
-            </div>
-          ) : (
-            <div className="rounded-xl bg-[#0A1628] border border-[#1E3A5F] p-8 text-center space-y-2">
-              <MapPin className="w-7 h-7 text-[#5393FF] mx-auto" />
-              <p className="text-sm font-semibold text-white">
-                No GPS coordinates published yet
-              </p>
-              <p className="text-xs text-white/70 max-w-md mx-auto">
-                Devices appear on the coordinate plot once a signed-in user grants browser geolocation permission and enables monitoring on their registered device.
-              </p>
-            </div>
-          )}
+          <SatelliteLiveMap
+            mode="fleet"
+            points={pinnedMapPoints}
+            selectedPointId={selectedEntry?.device.deviceUniqueId ?? null}
+            onSelectPoint={(id) => {
+              if (id) setSelectedDeviceId(id);
+            }}
+            heightClass="h-[400px] sm:h-[440px]"
+            emptyTitle="No live GPS coordinates published yet"
+            emptyDescription="Devices appear automatically on the Super Admin satellite map once family members enable monitoring and grant browser location access."
+          />
         </div>
 
         {/* Selected Device Inspector */}
@@ -440,62 +430,68 @@ export const AdminFleetDashboard: React.FC<AdminFleetDashboardProps> = ({
               <h2 className="font-display text-base font-bold text-[#0B162C]">
                 Selected Device
               </h2>
-              {selectedDevice && (
+              {selectedEntry && (
                 <span
                   className={`text-xs font-bold ${
-                    selectedDevice.monitoringEnabled ? 'text-[#059669]' : 'text-[#D97706]'
+                    selectedEntry.device.monitoringEnabled ? 'text-[#059669]' : 'text-[#D97706]'
                   }`}
                 >
-                  {selectedDevice.monitoringEnabled ? 'Active' : selectedDevice.monitoringConsentStatus}
+                  {selectedEntry.device.monitoringEnabled
+                    ? 'Active'
+                    : selectedEntry.device.monitoringConsentStatus}
                 </span>
               )}
             </div>
 
-            {selectedDevice ? (
+            {selectedEntry ? (
               <div className="space-y-3 text-xs">
                 <div>
                   <p className="text-sm font-bold text-[#0B162C]">
-                    {selectedDevice.deviceName}
+                    {selectedEntry.device.deviceName}
                   </p>
                   <p className="text-[#475569] mt-0.5">
-                    {selectedDevice.ownerName} ·{' '}
-                    {familyNameById.get(selectedDevice.familyId)?.familyName ??
-                      selectedDevice.familyId}
+                    {selectedEntry.device.ownerName} ·{' '}
+                    {familyById[selectedEntry.device.familyId]?.familyName ??
+                      selectedEntry.device.familyId}
                   </p>
                 </div>
 
                 <div className="border-t border-[#E2E8F0] pt-3 space-y-2 font-mono tabular-nums">
                   <div className="flex justify-between gap-2">
                     <span className="text-[#64748B]">Device ID</span>
-                    <span className="text-[#0B162C] truncate">{selectedDevice.deviceUniqueId}</span>
+                    <span className="text-[#0B162C] truncate">
+                      {selectedEntry.device.deviceUniqueId}
+                    </span>
                   </div>
                   <div className="flex justify-between gap-2">
                     <span className="text-[#64748B]">Coordinates</span>
                     <span className="text-[#0B162C]">
-                      {hasValidCoords(selectedDevice)
-                        ? `${selectedDevice.latitude.toFixed(5)}, ${selectedDevice.longitude.toFixed(5)}`
+                      {selectedEntry.latitude !== null && selectedEntry.longitude !== null
+                        ? `${selectedEntry.latitude.toFixed(5)}, ${selectedEntry.longitude.toFixed(5)}`
                         : 'Unavailable'}
                     </span>
                   </div>
                   <div className="flex justify-between gap-2">
                     <span className="text-[#64748B]">GPS Accuracy</span>
                     <span className="text-[#0B162C]">
-                      {typeof selectedDevice.accuracyMeters === 'number'
-                        ? `±${selectedDevice.accuracyMeters} m`
+                      {typeof selectedEntry.accuracyMeters === 'number'
+                        ? `±${selectedEntry.accuracyMeters} m`
                         : '—'}
                     </span>
                   </div>
                   <div className="flex justify-between gap-2">
                     <span className="text-[#64748B]">Power / Net</span>
                     <span className="text-[#0B162C]">
-                      {selectedDevice.batteryPercent}% ·{' '}
-                      {selectedDevice.networkConnected ? selectedDevice.networkType : 'Offline'}
+                      {selectedEntry.device.batteryPercent}% ·{' '}
+                      {selectedEntry.device.networkConnected
+                        ? selectedEntry.device.networkType
+                        : 'Offline'}
                     </span>
                   </div>
                   <div className="flex justify-between gap-2">
                     <span className="text-[#64748B]">Last Sync</span>
                     <span className="text-[#0B162C]">
-                      {formatFirestoreTimestamp(selectedDevice.updatedAt)}
+                      {formatFirestoreTimestamp(selectedEntry.locationUpdatedAt)}
                     </span>
                   </div>
                 </div>
@@ -507,28 +503,21 @@ export const AdminFleetDashboard: React.FC<AdminFleetDashboardProps> = ({
             )}
           </div>
 
-          {selectedDevice && hasValidCoords(selectedDevice) && (
-            <div className="flex flex-wrap gap-2 pt-2 border-t border-[#E2E8F0]">
-              <a
-                href={`https://www.google.com/maps?q=${selectedDevice.latitude},${selectedDevice.longitude}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="flex-1 min-h-[40px] px-3 py-2 rounded-xl bg-[#2979FF] text-white text-xs font-semibold hover:bg-[#1E63D6] inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
-              >
-                Google Maps
-                <ExternalLink className="w-3.5 h-3.5" />
-              </a>
-              <a
-                href={`https://www.openstreetmap.org/?mlat=${selectedDevice.latitude}&mlon=${selectedDevice.longitude}#map=16/${selectedDevice.latitude}/${selectedDevice.longitude}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="flex-1 min-h-[40px] px-3 py-2 rounded-xl border border-[#D5E1F0] text-[#0B162C] text-xs font-semibold hover:bg-[#F3F7FC] inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
-              >
-                OpenStreetMap
-                <ExternalLink className="w-3.5 h-3.5" />
-              </a>
-            </div>
-          )}
+          {selectedEntry &&
+            selectedEntry.latitude !== null &&
+            selectedEntry.longitude !== null && (
+              <div className="flex flex-wrap gap-2 pt-2 border-t border-[#E2E8F0]">
+                <a
+                  href={`https://www.google.com/maps?q=${selectedEntry.latitude},${selectedEntry.longitude}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex-1 min-h-[40px] px-3 py-2 rounded-xl bg-[#2979FF] text-white text-xs font-semibold hover:bg-[#1E63D6] inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+                >
+                  Open in Google Maps
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              </div>
+            )}
         </div>
       </section>
 
@@ -540,7 +529,7 @@ export const AdminFleetDashboard: React.FC<AdminFleetDashboardProps> = ({
               All Registered Devices ({filteredDevices.length})
             </h2>
             <p className="text-xs text-[#475569] mt-0.5">
-              Click any device row to highlight its position and open external map coordinates.
+              Click any device row to center the satellite map and inspect live telemetry.
             </p>
           </div>
 
@@ -602,11 +591,13 @@ export const AdminFleetDashboard: React.FC<AdminFleetDashboardProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E2E8F0]">
-                {filteredDevices.map((device) => {
+                {filteredDevices.map((item) => {
+                  const { device, latitude, longitude, locationUpdatedAt } = item;
                   const famName =
-                    familyNameById.get(device.familyId)?.familyName ?? device.familyId;
+                    familyById[device.familyId]?.familyName ?? device.familyId;
                   const selected =
-                    selectedDevice?.deviceUniqueId === device.deviceUniqueId;
+                    selectedEntry?.device.deviceUniqueId === device.deviceUniqueId;
+                  const hasCoords = latitude !== null && longitude !== null;
                   return (
                     <tr
                       key={`${device.familyId}-${device.deviceUniqueId}`}
@@ -626,13 +617,13 @@ export const AdminFleetDashboard: React.FC<AdminFleetDashboardProps> = ({
                         <p className="text-[#475569]">{device.ownerName}</p>
                       </td>
                       <td className="py-3 px-4 font-mono tabular-nums">
-                        {hasValidCoords(device) ? (
+                        {hasCoords ? (
                           <div className="flex items-center gap-2">
                             <span className="text-[#0B162C]">
-                              {device.latitude.toFixed(5)}, {device.longitude.toFixed(5)}
+                              {latitude.toFixed(5)}, {longitude.toFixed(5)}
                             </span>
                             <a
-                              href={`https://www.google.com/maps?q=${device.latitude},${device.longitude}`}
+                              href={`https://www.google.com/maps?q=${latitude},${longitude}`}
                               target="_blank"
                               rel="noopener noreferrer"
                               onClick={(e) => e.stopPropagation()}
@@ -667,7 +658,7 @@ export const AdminFleetDashboard: React.FC<AdminFleetDashboardProps> = ({
                         </span>
                       </td>
                       <td className="py-3 px-4 font-mono tabular-nums text-[#475569] whitespace-nowrap">
-                        {formatFirestoreTimestamp(device.updatedAt)}
+                        {formatFirestoreTimestamp(locationUpdatedAt)}
                       </td>
                     </tr>
                   );

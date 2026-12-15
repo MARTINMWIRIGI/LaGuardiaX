@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { APIProvider } from '@vis.gl/react-google-maps';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import { LayoutDashboard, Settings, Shield, ShieldCheck, Users, X } from 'lucide-react';
 import { AdminFleetDashboard } from './components/AdminFleetDashboard';
@@ -14,6 +15,7 @@ import {
   getOrCreateDeviceId,
   readDeviceTelemetrySnapshot,
   requestBrowserGeolocationPermission,
+  watchBrowserCoordinates,
 } from './lib/deviceTelemetry';
 import { auth } from './lib/firebase';
 import {
@@ -27,6 +29,7 @@ import {
   observeFamilyDevices,
   observeFamilyGroup,
   observeFamilyMembers,
+  observeOwnDeviceLocation,
   observeUserProfile,
   regenerateInviteCode,
   registerDevice,
@@ -37,6 +40,7 @@ import {
   updateLocationSharingConsent,
 } from './services/guardianService';
 import {
+  DeviceLocationRecord,
   DeviceTelemetrySnapshot,
   FamilyDevice,
   FamilyGroup,
@@ -45,6 +49,9 @@ import {
   GuardianDashboardData,
   UserProfile,
 } from './types/guardian';
+
+const GOOGLE_MAPS_API_KEY =
+  (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined)?.trim() || '';
 
 type RouteDestination = 'dashboard' | 'family' | 'settings' | 'admin';
 
@@ -80,6 +87,8 @@ export default function App() {
   const [familyGroup, setFamilyGroup] = useState<FamilyGroup | null>(null);
   const [members, setMembers] = useState<FamilyMember[]>([]);
   const [devices, setDevices] = useState<FamilyDevice[]>([]);
+  const [ownLocation, setOwnLocation] = useState<DeviceLocationRecord | null>(null);
+  const [mapsQuotaExceeded, setMapsQuotaExceeded] = useState(false);
 
   const [localDeviceId] = useState<string>(() => getOrCreateDeviceId());
   const [defaultDeviceName] = useState<string>(() => getDefaultDeviceName());
@@ -127,6 +136,13 @@ export default function App() {
     return snap;
   }, []);
 
+  // Listen for Google Maps Demo Key quota/auth failure events
+  useEffect(() => {
+    const handleQuota = () => setMapsQuotaExceeded(true);
+    window.addEventListener('gmp-quota-exceeded', handleQuota);
+    return () => window.removeEventListener('gmp-quota-exceeded', handleQuota);
+  }, []);
+
   // Auth Readiness Gate
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (user) => {
@@ -139,6 +155,7 @@ export default function App() {
         setFamilyGroup(null);
         setMembers([]);
         setDevices([]);
+        setOwnLocation(null);
       } else {
         void checkIsSuperAdmin(user).then((allowed) => {
           setIsSuperAdmin(allowed);
@@ -164,7 +181,32 @@ export default function App() {
     };
   }, [refreshTelemetry]);
 
-  // Ensure user profile & observe user + family root
+  // Live continuous geolocation watch when location permission is granted
+  useEffect(() => {
+    if (!telemetry.locationPermissionGranted) return;
+    const stopWatch = watchBrowserCoordinates((coords) => {
+      setTelemetry((prev) => {
+        if (
+          prev.latitude === coords.latitude &&
+          prev.longitude === coords.longitude &&
+          prev.accuracyMeters === coords.accuracyMeters &&
+          prev.gpsEnabled
+        ) {
+          return prev;
+        }
+        return {
+          ...prev,
+          gpsEnabled: true,
+          latitude: coords.latitude,
+          longitude: coords.longitude,
+          accuracyMeters: coords.accuracyMeters,
+        };
+      });
+    });
+    return stopWatch;
+  }, [telemetry.locationPermissionGranted]);
+
+  // Ensure user profile & observe user + family root + own device location
   const uid = firebaseUser?.uid;
   useEffect(() => {
     if (!authReady || !firebaseUser || !uid) return;
@@ -193,13 +235,15 @@ export default function App() {
         setDevices([]);
       }
     });
+    const unsubOwnLocation = observeOwnDeviceLocation(uid, localDeviceId, setOwnLocation);
 
     return () => {
       cancelled = true;
       unsubUser();
       unsubFamily();
+      unsubOwnLocation();
     };
-  }, [authReady, firebaseUser, uid]);
+  }, [authReady, firebaseUser, uid, localDeviceId]);
 
   // Observe members & devices when familyGroup exists
   const familyId = familyGroup?.id;
@@ -230,16 +274,24 @@ export default function App() {
     };
   }, [userProfile, familyGroup, members, devices, localDeviceId, defaultDeviceName, uid]);
 
-  // Keep own member & device memberUids + telemetry synced on change
+  // Keep own member & device memberUids + live /deviceLocations synced on change
   useEffect(() => {
     if (!familyGroup || !uid) return;
     void syncOwnDeviceAndMembership(
       familyGroup,
       dashboardData.currentDevice,
       dashboardData.currentMember,
-      telemetry
+      telemetry,
+      ownLocation
     );
-  }, [familyGroup, dashboardData.currentDevice, dashboardData.currentMember, telemetry, uid]);
+  }, [
+    familyGroup,
+    dashboardData.currentDevice,
+    dashboardData.currentMember,
+    telemetry,
+    ownLocation,
+    uid,
+  ]);
 
   // Auto-dismiss feedback toast
   useEffect(() => {
@@ -269,7 +321,8 @@ export default function App() {
         familyGroup,
         dashboardData.currentDevice,
         dashboardData.currentMember,
-        snap
+        snap,
+        ownLocation
       );
     }
     setFeedbackMessage('Device telemetry refreshed');
@@ -540,8 +593,25 @@ export default function App() {
     ...(isSuperAdmin ? [{ id: 'admin' as const, label: 'Super Admin', icon: ShieldCheck }] : []),
   ];
 
-  return (
+  const appShell = (
     <div className="min-h-screen bg-[#0A1628] text-white pb-24 md:pb-12">
+      {mapsQuotaExceeded && (
+        <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
+          <span>
+            Google Maps Platform quota reached. If you are the app owner, visit{' '}
+            <a
+              href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline font-semibold text-amber-950 hover:text-amber-800"
+            >
+              maps developer site
+            </a>{' '}
+            for instructions to update your account.
+          </span>
+        </div>
+      )}
+
       {/* Three-Zone Top Bar */}
       <header className="sticky top-0 z-30 bg-[#10223D]/95 backdrop-blur-md border-b border-[#1E3A5F]">
         <div className="max-w-5xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-6">
@@ -632,6 +702,7 @@ export default function App() {
           <DashboardScreen
             data={dashboardData}
             telemetry={telemetry}
+            ownLocation={ownLocation}
             isBusy={isBusy}
             onRefreshTelemetry={handleRefreshTelemetryAndSync}
             onNavigateToFamily={() => setActiveRoute('family')}
@@ -703,5 +774,15 @@ export default function App() {
 
       <OfflineIndicator />
     </div>
+  );
+
+  if (!GOOGLE_MAPS_API_KEY) {
+    return appShell;
+  }
+
+  return (
+    <APIProvider apiKey={GOOGLE_MAPS_API_KEY} libraries={['marker']} language="en">
+      {appShell}
+    </APIProvider>
   );
 }
