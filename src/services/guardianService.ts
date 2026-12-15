@@ -1,4 +1,10 @@
-import { signInWithPopup, signOut, User } from 'firebase/auth';
+import {
+  getRedirectResult,
+  signInWithPopup,
+  signInWithRedirect,
+  signOut,
+  User,
+} from 'firebase/auth';
 import {
   arrayRemove,
   arrayUnion,
@@ -20,7 +26,14 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { distanceMetersBetween } from '../lib/deviceTelemetry';
-import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../lib/firebase';
+import {
+  activeFirebaseInfo,
+  auth,
+  db,
+  googleProvider,
+  handleFirestoreError,
+  OperationType,
+} from '../lib/firebase';
 import {
   DeviceLocationRecord,
   DeviceTelemetrySnapshot,
@@ -54,9 +67,68 @@ function generateInviteCode(): string {
   return code;
 }
 
-export async function signInWithGoogle(): Promise<User> {
-  const result = await signInWithPopup(auth, googleProvider);
-  return result.user;
+export function canUseRedirectAuth(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.self === window.top;
+  } catch {
+    return false;
+  }
+}
+
+export function formatFirebaseAuthError(error: unknown): string {
+  const errObj = error as { code?: string; message?: string } | null;
+  const code = errObj?.code ?? '';
+  const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+  const project = activeFirebaseInfo.projectId;
+
+  switch (code) {
+    case 'auth/unauthorized-domain':
+      return `Domain "${host}" is not authorized in Firebase project "${project}". Add "${host}" under Firebase Console -> Authentication -> Settings -> Authorized domains.`;
+    case 'auth/operation-not-allowed':
+      return `Google Sign-In is disabled in Firebase project "${project}". Enable Google under Authentication -> Sign-in method -> Google.`;
+    case 'auth/popup-blocked':
+      return 'Browser blocked the Google Sign-In popup. Allow popups or use Full-Page Redirect Sign-In below.';
+    case 'auth/popup-closed-by-user':
+      return 'Google Sign-In window was closed before finishing. If your browser closes popups automatically, try Full-Page Redirect Sign-In below.';
+    case 'auth/cancelled-popup-request':
+      return 'Sign-in request was superseded. Please tap Sign in with Google once and wait.';
+    case 'auth/invalid-api-key':
+      return `Firebase Web API key is invalid or mismatched for project "${project}".`;
+    case 'auth/network-request-failed':
+      return 'Network error communicating with Google/Firebase Auth. Check your connection and try again.';
+    default: {
+      const base = errObj?.message || 'Google Sign-In failed. Please try again.';
+      return code ? `${base} (${code} · ${project})` : base;
+    }
+  }
+}
+
+export async function signInWithGoogle(): Promise<User | null> {
+  try {
+    const result = await signInWithPopup(auth, googleProvider);
+    return result.user;
+  } catch (error) {
+    const code = (error as { code?: string } | null)?.code;
+    if (
+      (code === 'auth/popup-blocked' ||
+        code === 'auth/operation-not-supported-in-this-environment') &&
+      canUseRedirectAuth()
+    ) {
+      await signInWithRedirect(auth, googleProvider);
+      return null;
+    }
+    throw error;
+  }
+}
+
+export async function signInWithGoogleRedirect(): Promise<void> {
+  await signInWithRedirect(auth, googleProvider);
+}
+
+export async function consumeRedirectSignInResult(): Promise<User | null> {
+  const result = await getRedirectResult(auth);
+  return result?.user ?? null;
 }
 
 export async function signOutUser(): Promise<void> {

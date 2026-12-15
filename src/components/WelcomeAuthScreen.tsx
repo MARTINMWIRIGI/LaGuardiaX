@@ -1,19 +1,24 @@
 import React from 'react';
 import { Lock, ShieldCheck, Smartphone } from 'lucide-react';
+import { activeFirebaseInfo, FirestoreConnectionStatus } from '../lib/firebase';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface WelcomeAuthScreenProps {
   onSignIn: () => void;
+  onRedirectSignIn?: () => void;
   isSigningIn: boolean;
   authError: string | null;
   pendingInviteCode?: string | null;
+  firestoreStatus?: FirestoreConnectionStatus;
 }
 
 export const WelcomeAuthScreen: React.FC<WelcomeAuthScreenProps> = ({
   onSignIn,
+  onRedirectSignIn,
   isSigningIn,
   authError,
   pendingInviteCode,
+  firestoreStatus = 'checking',
 }) => {
   return (
     <div className="min-h-screen bg-[#0A1628] text-white flex flex-col">
@@ -125,35 +130,73 @@ export const WelcomeAuthScreen: React.FC<WelcomeAuthScreenProps> = ({
               </div>
             </div>
 
-            {authError && (
+            {firestoreStatus === 'missing_database' && (
               <div
-                role="alert"
-                className="rounded-xl bg-[#FEE2E2] px-4 py-3 text-xs font-medium text-[#DC2626]"
+                role="status"
+                className="rounded-xl bg-[#FEF3C7] border border-[#F59E0B] px-4 py-3 text-xs text-[#92400E] space-y-1.5"
               >
-                {authError}
+                <p className="font-bold text-[#78350F]">
+                  Cloud Firestore Database Not Created Yet
+                </p>
+                <p className="leading-relaxed">
+                  Project <span className="font-mono font-semibold">{activeFirebaseInfo.projectId}</span> does not have a <span className="font-mono">{activeFirebaseInfo.databaseId}</span> Firestore database yet. Create Firestore in Firebase Console and publish <span className="font-mono">firestore.rules</span> before registering devices.
+                </p>
+                <a
+                  href={`https://console.firebase.google.com/project/${activeFirebaseInfo.projectId}/firestore`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-block font-semibold underline text-[#92400E] hover:text-[#78350F]"
+                >
+                  Open Firestore Setup in Firebase Console
+                </a>
               </div>
             )}
 
-            <button
-              type="button"
-              onClick={onSignIn}
-              disabled={isSigningIn}
-              className="w-full min-h-[52px] px-5 py-3 rounded-xl bg-[#2979FF] hover:bg-[#1E63D6] text-white text-sm font-semibold flex items-center justify-center gap-3 disabled:opacity-60 transition-colors cursor-pointer"
-            >
-              <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                <path
-                  fill="#FFFFFF"
-                  d="M21.35 11.1h-9.17v2.73h6.51c-.33 3.81-3.5 5.44-6.5 5.44C8.36 19.27 5 16.25 5 12c0-4.1 3.2-7.27 7.2-7.27 3.09 0 4.9 1.97 4.9 1.97L19 4.72S16.56 2 12.1 2C6.42 2 2.03 6.8 2.03 12c0 5.05 4.13 10 10.22 10 5.35 0 9.25-3.67 9.25-9.09 0-1.15-.15-1.81-.15-1.81z"
-                />
-              </svg>
-              <span>
-                {isSigningIn
-                  ? 'Authenticating...'
-                  : pendingInviteCode
-                  ? 'Sign in with Google to Join & Setup'
-                  : 'Sign in with Google'}
-              </span>
-            </button>
+            {authError && (
+              <div
+                role="alert"
+                className="rounded-xl bg-[#FEE2E2] px-4 py-3 text-xs font-medium text-[#DC2626] space-y-1"
+              >
+                <p>{authError}</p>
+                <p className="text-[11px] font-mono text-[#991B1B]">
+                  Firebase Project: {activeFirebaseInfo.projectId} · Auth Domain: {activeFirebaseInfo.authDomain}
+                </p>
+              </div>
+            )}
+
+            <div className="space-y-2.5">
+              <button
+                type="button"
+                onClick={onSignIn}
+                disabled={isSigningIn}
+                className="w-full min-h-[52px] px-5 py-3 rounded-xl bg-[#2979FF] hover:bg-[#1E63D6] text-white text-sm font-semibold flex items-center justify-center gap-3 disabled:opacity-60 transition-colors cursor-pointer"
+              >
+                <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                  <path
+                    fill="#FFFFFF"
+                    d="M21.35 11.1h-9.17v2.73h6.51c-.33 3.81-3.5 5.44-6.5 5.44C8.36 19.27 5 16.25 5 12c0-4.1 3.2-7.27 7.2-7.27 3.09 0 4.9 1.97 4.9 1.97L19 4.72S16.56 2 12.1 2C6.42 2 2.03 6.8 2.03 12c0 5.05 4.13 10 10.22 10 5.35 0 9.25-3.67 9.25-9.09 0-1.15-.15-1.81-.15-1.81z"
+                  />
+                </svg>
+                <span>
+                  {isSigningIn
+                    ? 'Authenticating...'
+                    : pendingInviteCode
+                    ? 'Sign in with Google to Join & Setup'
+                    : 'Sign in with Google'}
+                </span>
+              </button>
+
+              {onRedirectSignIn && (
+                <button
+                  type="button"
+                  onClick={onRedirectSignIn}
+                  disabled={isSigningIn}
+                  className="w-full py-2 text-xs font-semibold text-[#2979FF] hover:text-[#1E63D6] disabled:opacity-50 transition-colors cursor-pointer"
+                >
+                  Having popup trouble on mobile? Sign in with Full-Page Redirect
+                </button>
+              )}
+            </div>
           </div>
         </div>
       </main>

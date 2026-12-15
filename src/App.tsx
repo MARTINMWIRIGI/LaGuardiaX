@@ -17,11 +17,20 @@ import {
   requestBrowserGeolocationPermission,
   watchBrowserCoordinates,
 } from './lib/deviceTelemetry';
-import { auth } from './lib/firebase';
 import {
+  activeFirebaseInfo,
+  auth,
+  FirestoreConnectionStatus,
+  getFirestoreStatus,
+  subscribeFirestoreStatus,
+} from './lib/firebase';
+import {
+  canUseRedirectAuth,
   checkIsSuperAdmin,
+  consumeRedirectSignInResult,
   createFamilyGroup,
   ensureUserProfile,
+  formatFirebaseAuthError,
   joinFamilyAndRegisterDevice,
   joinFamilyGroup,
   leaveFamilyGroup,
@@ -34,6 +43,7 @@ import {
   regenerateInviteCode,
   registerDevice,
   signInWithGoogle,
+  signInWithGoogleRedirect,
   signOutUser,
   syncOwnDeviceAndMembership,
   updateDeviceSettings,
@@ -89,6 +99,9 @@ export default function App() {
   const [devices, setDevices] = useState<FamilyDevice[]>([]);
   const [ownLocation, setOwnLocation] = useState<DeviceLocationRecord | null>(null);
   const [mapsQuotaExceeded, setMapsQuotaExceeded] = useState(false);
+  const [firestoreStatus, setFirestoreStatus] = useState<FirestoreConnectionStatus>(() =>
+    getFirestoreStatus()
+  );
 
   const [localDeviceId] = useState<string>(() => getOrCreateDeviceId());
   const [defaultDeviceName] = useState<string>(() => getDefaultDeviceName());
@@ -141,6 +154,18 @@ export default function App() {
     const handleQuota = () => setMapsQuotaExceeded(true);
     window.addEventListener('gmp-quota-exceeded', handleQuota);
     return () => window.removeEventListener('gmp-quota-exceeded', handleQuota);
+  }, []);
+
+  // Subscribe to Firestore connectivity/database readiness status
+  useEffect(() => {
+    return subscribeFirestoreStatus(setFirestoreStatus);
+  }, []);
+
+  // Consume any pending redirect sign-in result on page load
+  useEffect(() => {
+    void consumeRedirectSignInResult().catch((err: unknown) => {
+      setAuthError(formatFirebaseAuthError(err));
+    });
   }, []);
 
   // Auth Readiness Gate
@@ -306,10 +331,19 @@ export default function App() {
     try {
       await signInWithGoogle();
     } catch (err) {
-      setAuthError(
-        err instanceof Error ? err.message : 'Google Sign-In failed. Please try again.'
-      );
+      setAuthError(formatFirebaseAuthError(err));
     } finally {
+      setIsSigningIn(false);
+    }
+  };
+
+  const handleRedirectSignIn = async () => {
+    setAuthError(null);
+    setIsSigningIn(true);
+    try {
+      await signInWithGoogleRedirect();
+    } catch (err) {
+      setAuthError(formatFirebaseAuthError(err));
       setIsSigningIn(false);
     }
   };
@@ -563,9 +597,11 @@ export default function App() {
       <>
         <WelcomeAuthScreen
           onSignIn={handleSignIn}
+          onRedirectSignIn={canUseRedirectAuth() ? () => void handleRedirectSignIn() : undefined}
           isSigningIn={isSigningIn}
           authError={authError}
           pendingInviteCode={pendingInviteCode}
+          firestoreStatus={firestoreStatus}
         />
         <OfflineIndicator />
       </>
@@ -595,6 +631,24 @@ export default function App() {
 
   const appShell = (
     <div className="min-h-screen bg-[#0A1628] text-white pb-24 md:pb-12">
+      {firestoreStatus === 'missing_database' && (
+        <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
+          <span>
+            Cloud Firestore database <span className="font-mono font-semibold">{activeFirebaseInfo.databaseId}</span> does not exist yet in{' '}
+            <span className="font-mono font-semibold">{activeFirebaseInfo.projectId}</span>.{' '}
+            <a
+              href={`https://console.firebase.google.com/project/${activeFirebaseInfo.projectId}/firestore`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline font-semibold text-amber-950 hover:text-amber-800"
+            >
+              Create Firestore in Firebase Console
+            </a>{' '}
+            and publish <span className="font-mono">firestore.rules</span>.
+          </span>
+        </div>
+      )}
+
       {mapsQuotaExceeded && (
         <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
           <span>
