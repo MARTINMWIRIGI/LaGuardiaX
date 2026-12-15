@@ -362,8 +362,8 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
       ) : null}
 
       {/* 3B. Member Private Live Satellite Location Map */}
-      <section className="rounded-2xl bg-[#10223D] border border-[#1E3A5F] p-5 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+      <section className="w-full rounded-2xl bg-[#10223D] border border-[#1E3A5F] overflow-hidden pt-5 space-y-4">
+        <div className="px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div className="flex items-start gap-3">
             <div className="w-10 h-10 rounded-xl bg-[#2979FF]/20 text-[#5393FF] flex items-center justify-center shrink-0">
               <Satellite className="w-5 h-5" />
@@ -394,11 +394,12 @@ export const DashboardScreen: React.FC<DashboardScreenProps> = ({
           mode="self"
           points={selfMapPoints}
           selectedPointId={data.localDeviceId}
-          heightClass="h-[320px] sm:h-[360px]"
+          heightClass="h-[340px] sm:h-[400px]"
           emptyTitle="Your GPS fix is not active yet"
-          emptyDescription="Grant browser location permission to view your live position on Google Satellite imagery."
+          emptyDescription="Grant browser location permission to view your live position on satellite imagery."
           emptyActionLabel="Enable GPS for Satellite View"
           onEmptyAction={() => void handleGrantLocationPermission()}
+          flush
         />
       </section>
 

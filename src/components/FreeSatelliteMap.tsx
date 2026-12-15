@@ -17,6 +17,7 @@ interface FreeSatelliteMapProps {
   emptyDescription?: string;
   emptyActionLabel?: string;
   onEmptyAction?: () => void;
+  flush?: boolean;
 }
 
 const DEFAULT_FALLBACK_CENTER: [number, number] = [-1.2921, 36.8219];
@@ -138,6 +139,7 @@ export const FreeSatelliteMap: React.FC<FreeSatelliteMapProps> = ({
   emptyDescription = 'Grant browser location permission to view live satellite coordinates.',
   emptyActionLabel,
   onEmptyAction,
+  flush = false,
 }) => {
   const [mapStyle, setMapStyle] = useState<SatelliteStyleMode>('satellite');
   const [openInfoId, setOpenInfoId] = useState<string | null>(() => points[0]?.id ?? null);
@@ -308,7 +310,9 @@ export const FreeSatelliteMap: React.FC<FreeSatelliteMapProps> = ({
   if (points.length === 0) {
     return (
       <div
-        className={`w-full ${heightClass} rounded-xl bg-[#0A1628] border border-[#1E3A5F] flex flex-col items-center justify-center p-6 text-center space-y-3`}
+        className={`w-full ${heightClass} ${
+          flush ? 'border-t border-[#1E3A5F]' : 'rounded-xl border border-[#1E3A5F]'
+        } bg-[#0A1628] flex flex-col items-center justify-center p-6 text-center space-y-3`}
       >
         <div className="w-11 h-11 rounded-full bg-[#162C4D] text-[#5393FF] flex items-center justify-center">
           <MapPin className="w-5 h-5" />
@@ -332,8 +336,12 @@ export const FreeSatelliteMap: React.FC<FreeSatelliteMapProps> = ({
   }
 
   return (
-    <div className="space-y-2.5">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+    <div className="w-full space-y-2.5">
+      <div
+        className={`w-full flex flex-wrap items-center justify-between gap-2 ${
+          flush ? 'px-5' : ''
+        }`}
+      >
         <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#0A1628] border border-[#1E3A5F]">
           <button
             type="button"
@@ -373,7 +381,9 @@ export const FreeSatelliteMap: React.FC<FreeSatelliteMapProps> = ({
 
       <div
         ref={containerRef}
-        className={`w-full ${heightClass} rounded-xl overflow-hidden border border-[#1E3A5F] bg-[#0A1628] relative z-0`}
+        className={`w-full ${heightClass} ${
+          flush ? 'border-t border-[#1E3A5F]' : 'rounded-xl border border-[#1E3A5F]'
+        } overflow-hidden bg-[#0A1628] relative z-0`}
       />
     </div>
   );

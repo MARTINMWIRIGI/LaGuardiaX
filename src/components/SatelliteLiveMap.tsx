@@ -39,6 +39,7 @@ interface SatelliteLiveMapProps {
   emptyDescription?: string;
   emptyActionLabel?: string;
   onEmptyAction?: () => void;
+  flush?: boolean;
 }
 
 type SatelliteStyleMode = 'satellite' | 'hybrid';
@@ -208,6 +209,7 @@ export const SatelliteLiveMap: React.FC<SatelliteLiveMapProps> = ({
   emptyDescription = 'Grant browser location permission to view live satellite coordinates.',
   emptyActionLabel,
   onEmptyAction,
+  flush = false,
 }) => {
   const [mapStyle, setMapStyle] = useState<SatelliteStyleMode>('satellite');
   const [openInfoId, setOpenInfoId] = useState<string | null>(
@@ -245,6 +247,7 @@ export const SatelliteLiveMap: React.FC<SatelliteLiveMapProps> = ({
         emptyDescription={emptyDescription}
         emptyActionLabel={emptyActionLabel}
         onEmptyAction={onEmptyAction}
+        flush={flush}
       />
     );
   }
@@ -252,7 +255,9 @@ export const SatelliteLiveMap: React.FC<SatelliteLiveMapProps> = ({
   if (points.length === 0) {
     return (
       <div
-        className={`w-full ${heightClass} rounded-xl bg-[#0A1628] border border-[#1E3A5F] flex flex-col items-center justify-center p-6 text-center space-y-3`}
+        className={`w-full ${heightClass} ${
+          flush ? 'border-t border-[#1E3A5F]' : 'rounded-xl border border-[#1E3A5F]'
+        } bg-[#0A1628] flex flex-col items-center justify-center p-6 text-center space-y-3`}
       >
         <div className="w-11 h-11 rounded-full bg-[#162C4D] text-[#5393FF] flex items-center justify-center">
           <MapPin className="w-5 h-5" />
@@ -276,9 +281,13 @@ export const SatelliteLiveMap: React.FC<SatelliteLiveMapProps> = ({
   }
 
   return (
-    <div className="space-y-2.5">
+    <div className="w-full space-y-2.5">
       {/* Map Style & Recenter Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div
+        className={`w-full flex flex-wrap items-center justify-between gap-2 ${
+          flush ? 'px-5' : ''
+        }`}
+      >
         <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#0A1628] border border-[#1E3A5F]">
           <button
             type="button"
@@ -317,7 +326,11 @@ export const SatelliteLiveMap: React.FC<SatelliteLiveMapProps> = ({
       </div>
 
       {/* Explicit Sized Container for Google Map (CF2) */}
-      <div className={`w-full ${heightClass} rounded-xl overflow-hidden border border-[#1E3A5F] bg-[#0A1628]`}>
+      <div
+        className={`w-full ${heightClass} ${
+          flush ? 'border-t border-[#1E3A5F]' : 'rounded-xl border border-[#1E3A5F]'
+        } overflow-hidden bg-[#0A1628]`}
+      >
         <GoogleMap
           mapId="DEMO_MAP_ID"
           mapTypeId={mapStyle}

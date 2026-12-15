@@ -388,137 +388,127 @@ export const AdminFleetDashboard: React.FC<AdminFleetDashboardProps> = ({
         </div>
       </section>
 
-      {/* Real-Time Satellite Fleet Map + Selected Device Inspector */}
-      <section className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-stretch">
-        <div className="lg:col-span-2 rounded-2xl bg-[#10223D] border border-[#1E3A5F] p-5 flex flex-col justify-between gap-4">
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex items-start gap-3">
-              <div className="w-9 h-9 rounded-xl bg-[#2979FF]/20 text-[#5393FF] flex items-center justify-center shrink-0">
-                <Satellite className="w-5 h-5" />
-              </div>
-              <div>
-                <h2 className="font-display text-base font-bold text-white">
-                  Live Satellite Fleet Map
-                </h2>
-                <p className="text-xs text-white/70 mt-0.5">
-                  Super Admin real-time satellite tracking across all consented family devices.
-                </p>
-              </div>
+      {/* Real-Time Full-Width Satellite Fleet Map */}
+      <section className="w-full rounded-2xl bg-[#10223D] border border-[#1E3A5F] overflow-hidden pt-5 space-y-4">
+        <div className="px-5 flex items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="w-9 h-9 rounded-xl bg-[#2979FF]/20 text-[#5393FF] flex items-center justify-center shrink-0">
+              <Satellite className="w-5 h-5" />
             </div>
-            <span className="font-mono text-xs tabular-nums text-[#5393FF] shrink-0">
-              {pinnedMapPoints.length} Live
-            </span>
+            <div>
+              <h2 className="font-display text-base font-bold text-white">
+                Live Satellite Fleet Map
+              </h2>
+              <p className="text-xs text-white/70 mt-0.5">
+                Super Admin real-time satellite tracking across all consented family devices.
+              </p>
+            </div>
           </div>
-
-          <SatelliteLiveMap
-            mode="fleet"
-            points={pinnedMapPoints}
-            selectedPointId={selectedEntry?.device.deviceUniqueId ?? null}
-            onSelectPoint={(id) => {
-              if (id) setSelectedDeviceId(id);
-            }}
-            heightClass="h-[400px] sm:h-[440px]"
-            emptyTitle="No live GPS coordinates published yet"
-            emptyDescription="Devices appear automatically on the Super Admin satellite map once family members enable monitoring and grant browser location access."
-          />
+          <span className="font-mono text-xs tabular-nums text-[#5393FF] shrink-0">
+            {pinnedMapPoints.length} Live
+          </span>
         </div>
 
-        {/* Selected Device Inspector */}
-        <div className="rounded-2xl bg-white text-[#0B162C] border border-[#D5E1F0] p-5 flex flex-col justify-between gap-4">
-          <div className="space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="font-display text-base font-bold text-[#0B162C]">
-                Selected Device
-              </h2>
-              {selectedEntry && (
-                <span
-                  className={`text-xs font-bold ${
-                    selectedEntry.device.monitoringEnabled ? 'text-[#059669]' : 'text-[#D97706]'
-                  }`}
-                >
-                  {selectedEntry.device.monitoringEnabled
-                    ? 'Active'
-                    : selectedEntry.device.monitoringConsentStatus}
-                </span>
-              )}
-            </div>
+        <SatelliteLiveMap
+          mode="fleet"
+          points={pinnedMapPoints}
+          selectedPointId={selectedEntry?.device.deviceUniqueId ?? null}
+          onSelectPoint={(id) => {
+            if (id) setSelectedDeviceId(id);
+          }}
+          heightClass="h-[420px] sm:h-[480px]"
+          emptyTitle="No live GPS coordinates published yet"
+          emptyDescription="Devices appear automatically on the Super Admin satellite map once family members enable monitoring and grant browser location access."
+          flush
+        />
+      </section>
 
-            {selectedEntry ? (
-              <div className="space-y-3 text-xs">
-                <div>
-                  <p className="text-sm font-bold text-[#0B162C]">
-                    {selectedEntry.device.deviceName}
-                  </p>
-                  <p className="text-[#475569] mt-0.5">
-                    {selectedEntry.device.ownerName} ·{' '}
-                    {familyById[selectedEntry.device.familyId]?.familyName ??
-                      selectedEntry.device.familyId}
-                  </p>
-                </div>
-
-                <div className="border-t border-[#E2E8F0] pt-3 space-y-2 font-mono tabular-nums">
-                  <div className="flex justify-between gap-2">
-                    <span className="text-[#64748B]">Device ID</span>
-                    <span className="text-[#0B162C] truncate">
-                      {selectedEntry.device.deviceUniqueId}
-                    </span>
-                  </div>
-                  <div className="flex justify-between gap-2">
-                    <span className="text-[#64748B]">Coordinates</span>
-                    <span className="text-[#0B162C]">
-                      {selectedEntry.latitude !== null && selectedEntry.longitude !== null
-                        ? `${selectedEntry.latitude.toFixed(5)}, ${selectedEntry.longitude.toFixed(5)}`
-                        : 'Unavailable'}
-                    </span>
-                  </div>
-                  <div className="flex justify-between gap-2">
-                    <span className="text-[#64748B]">GPS Accuracy</span>
-                    <span className="text-[#0B162C]">
-                      {typeof selectedEntry.accuracyMeters === 'number'
-                        ? `±${selectedEntry.accuracyMeters} m`
-                        : '—'}
-                    </span>
-                  </div>
-                  <div className="flex justify-between gap-2">
-                    <span className="text-[#64748B]">Power / Net</span>
-                    <span className="text-[#0B162C]">
-                      {selectedEntry.device.batteryPercent}% ·{' '}
-                      {selectedEntry.device.networkConnected
-                        ? selectedEntry.device.networkType
-                        : 'Offline'}
-                    </span>
-                  </div>
-                  <div className="flex justify-between gap-2">
-                    <span className="text-[#64748B]">Last Sync</span>
-                    <span className="text-[#0B162C]">
-                      {formatFirestoreTimestamp(selectedEntry.locationUpdatedAt)}
-                    </span>
-                  </div>
-                </div>
-              </div>
-            ) : (
-              <p className="text-xs text-[#475569]">
-                Register a device to inspect its live coordinates and telemetry here.
-              </p>
+      {/* Selected Device Inspector */}
+      <section className="w-full rounded-2xl bg-white text-[#0B162C] border border-[#D5E1F0] p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <h2 className="font-display text-base font-bold text-[#0B162C]">
+              Selected Device
+            </h2>
+            {selectedEntry && (
+              <span
+                className={`text-xs font-bold ${
+                  selectedEntry.device.monitoringEnabled ? 'text-[#059669]' : 'text-[#D97706]'
+                }`}
+              >
+                {selectedEntry.device.monitoringEnabled
+                  ? 'Active'
+                  : selectedEntry.device.monitoringConsentStatus}
+              </span>
             )}
           </div>
 
           {selectedEntry &&
             selectedEntry.latitude !== null &&
             selectedEntry.longitude !== null && (
-              <div className="flex flex-wrap gap-2 pt-2 border-t border-[#E2E8F0]">
-                <a
-                  href={`https://www.google.com/maps?q=${selectedEntry.latitude},${selectedEntry.longitude}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="flex-1 min-h-[40px] px-3 py-2 rounded-xl bg-[#2979FF] text-white text-xs font-semibold hover:bg-[#1E63D6] inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
-                >
-                  Open in Google Maps
-                  <ExternalLink className="w-3.5 h-3.5" />
-                </a>
-              </div>
+              <a
+                href={`https://www.google.com/maps?q=${selectedEntry.latitude},${selectedEntry.longitude}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="min-h-[38px] px-4 py-2 rounded-xl bg-[#2979FF] text-white text-xs font-semibold hover:bg-[#1E63D6] inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+              >
+                Open in Google Maps
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
             )}
         </div>
+
+        {selectedEntry ? (
+          <div className="space-y-3 text-xs">
+            <div>
+              <p className="text-sm font-bold text-[#0B162C]">
+                {selectedEntry.device.deviceName}
+              </p>
+              <p className="text-[#475569] mt-0.5">
+                {selectedEntry.device.ownerName} ·{' '}
+                {familyById[selectedEntry.device.familyId]?.familyName ??
+                  selectedEntry.device.familyId}
+              </p>
+            </div>
+
+            <div className="border-t border-[#E2E8F0] pt-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 font-mono tabular-nums">
+              <div className="space-y-0.5 min-w-0">
+                <p className="text-[#64748B]">Device ID</p>
+                <p className="text-[#0B162C] truncate">{selectedEntry.device.deviceUniqueId}</p>
+              </div>
+              <div className="space-y-0.5">
+                <p className="text-[#64748B]">Coordinates</p>
+                <p className="text-[#0B162C]">
+                  {selectedEntry.latitude !== null && selectedEntry.longitude !== null
+                    ? `${selectedEntry.latitude.toFixed(5)}, ${selectedEntry.longitude.toFixed(5)}`
+                    : 'Unavailable'}
+                </p>
+              </div>
+              <div className="space-y-0.5">
+                <p className="text-[#64748B]">GPS / Power / Net</p>
+                <p className="text-[#0B162C]">
+                  {typeof selectedEntry.accuracyMeters === 'number'
+                    ? `±${selectedEntry.accuracyMeters}m · `
+                    : ''}
+                  {selectedEntry.device.batteryPercent}% ·{' '}
+                  {selectedEntry.device.networkConnected
+                    ? selectedEntry.device.networkType
+                    : 'Offline'}
+                </p>
+              </div>
+              <div className="space-y-0.5">
+                <p className="text-[#64748B]">Last Sync</p>
+                <p className="text-[#0B162C]">
+                  {formatFirestoreTimestamp(selectedEntry.locationUpdatedAt)}
+                </p>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <p className="text-xs text-[#475569]">
+            Register a device to inspect its live coordinates and telemetry here.
+          </p>
+        )}
       </section>
 
       {/* All Devices & Locations Table */}
