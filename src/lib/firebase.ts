@@ -34,7 +34,9 @@ const activeFirebaseConfig = envApiKey
     }
   : defaultUserFirebaseConfig;
 
-const activeDatabaseId = import.meta.env.VITE_FIREBASE_DATABASE_ID?.trim() || undefined;
+const activeDatabaseId =
+  import.meta.env.VITE_FIREBASE_DATABASE_ID?.trim() ||
+  (activeFirebaseConfig.projectId === 'gen-lang-client-0249999979' ? 'default' : undefined);
 
 const app = initializeApp(activeFirebaseConfig);
 
